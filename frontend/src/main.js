@@ -4,6 +4,7 @@ import { encodeBlueprint } from "./blueprintFactory.js";
 import { MACHINES } from "./recipeCatalog.js";
 import {
   MAX_MACHINES,
+  MAX_OUTPUT_RATE,
   validateUnit,
   finishPlan,
   recipeById,
@@ -45,13 +46,11 @@ export function planHelmodString(helmodString, config = {}) {
       String(value).toLowerCase() !== "normal"
     );
   };
-  const childrenOf = (value) =>
-    value && typeof value === "object" ? Object.values(value) : [];
   function inspectNode(node) {
     if (!node || typeof node !== "object") return;
     for (const [key, value] of Object.entries(node)) {
       if (isIgnoredSetting(key, value)) ignoredSettings = true;
-      for (const child of childrenOf(value)) inspectNode(child);
+      inspectNode(value);
     }
     if (node.type === "recipe" && MACHINES[node.factory?.name]?.spaceAge)
       usesSpaceAgeFactory = true;
@@ -138,6 +137,12 @@ export function planHelmodString(helmodString, config = {}) {
   }
   if (!outputs.length)
     throw new Error("This production line has no net item output.");
+  for (const output of outputs) {
+    if (output.rate > MAX_OUTPUT_RATE)
+      throw new Error(
+        `Net output rate for ${output.name} exceeds the maximum of ${MAX_OUTPUT_RATE} items/min.`,
+      );
+  }
   const plan = finishPlan(units, inputs, outputs, effectiveConfig);
   plan.spaceAge = effectiveConfig.spaceAge;
   if (ignoredSettings)

@@ -1,6 +1,6 @@
 import { RECIPES, solidIngredients } from "./recipeCatalog.js";
 import { DEFAULT_CONFIG, MAX_MACHINES, MAX_OUTPUTS, craftingCapacity, formatRate, planProduction, recipeById } from "./planner.js";
-import { BELTS, RATE_UNITS, convertRateUnit, fluidRateScale, rateScale, requiredLanes, transportSettings } from "./transport.js";
+import { BELTS, RATE_UNITS, convertRateUnit, fluidRateScale, rateExceeds, rateScale, requiredLanes, transportSettings } from "./transport.js";
 import { createLayout } from "./layout.js";
 
 const plan = (patch) => planProduction({ ...DEFAULT_CONFIG, ...patch });
@@ -217,4 +217,16 @@ test("fluid supply limits convert between fluid/min and fluid/s without belt sca
   expect(config.inputLimits["sulfuric-acid"]).toBe(300);
   expect(config.inputLimits["petroleum-gas"]).toBe(2400);
   expect(plan(config)).toEqual(before);
+});
+
+test("requiredLanes is the exact minimal k satisfying !rateExceeds(rate / k, capacity)", () => {
+  for (const [rate, cap, expected] of [
+    [12150.000000000173, 1350, 9],
+    [28.2597000000004, 1.009275, 29],
+  ]) {
+    const k = requiredLanes(rate, cap);
+    expect(k).toBe(expected);
+    expect(rateExceeds(rate / k, cap)).toBe(false);
+    if (k > 1) expect(rateExceeds(rate / (k - 1), cap)).toBe(true);
+  }
 });

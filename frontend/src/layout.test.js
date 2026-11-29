@@ -81,11 +81,16 @@ function inspect(layout) {
   expect(layout.footprint).toEqual(measuredFootprint(layout));
   const entities = layout.blueprint.blueprint.entities;
   const tiles = new Map();
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const entity of entities) {
     const [w, h] = entitySize(entity);
     const { x, y } = entity.position;
     expect(Number.isInteger(x - w / 2)).toBe(true);
     expect(Number.isInteger(y - h / 2)).toBe(true);
+    minX = Math.min(minX, x - w / 2);
+    maxX = Math.max(maxX, x + w / 2);
+    minY = Math.min(minY, y - h / 2);
+    maxY = Math.max(maxY, y + h / 2);
     for (let dx = 0; dx < w; dx++)
       for (let dy = 0; dy < h; dy++) {
         const tile = key(x - w / 2 + dx + 0.5, y - h / 2 + dy + 0.5);
@@ -93,6 +98,11 @@ function inspect(layout) {
         tiles.set(tile, entity);
       }
   }
+  // E2: Preview bounds strictly enclose all entities.
+  expect(layout.bounds.left).toBeLessThan(minX);
+  expect(layout.bounds.right).toBeGreaterThan(maxX);
+  expect(layout.bounds.top).toBeLessThan(minY);
+  expect(layout.bounds.bottom).toBeGreaterThan(maxY);
   // Build a directed transport graph from the exported entities alone.
   const next = new Map(),
     pairedOutputs = new Set();
@@ -349,6 +359,7 @@ function inspect(layout) {
       ).toBe(port.section === section && port.fluid === fluid);
   }
   const poles = entities.filter((e) => e.name === "medium-electric-pole");
+  expect(poles.length).toBeGreaterThanOrEqual(2);
   for (const powered of entities.filter(
     (e) => e.name.includes("inserter") || MACHINES[e.name],
   )) {
@@ -368,6 +379,8 @@ function inspect(layout) {
       expect([portA, portB]).toEqual([5, 5]);
       const source = entities[a - 1],
         target = entities[b - 1];
+      expect(source?.name).toBe("medium-electric-pole");
+      expect(target?.name).toBe("medium-electric-pole");
       expect(
         Math.hypot(
           source.position.x - target.position.x,
@@ -376,6 +389,13 @@ function inspect(layout) {
       ).toBeLessThanOrEqual(9);
       neighbors.get(a).push(b);
       neighbors.get(b).push(a);
+  }
+  // D6: Factorio hardware cap of 5 copper wire connections per pole.
+  for (const [poleId, connectedPoles] of neighbors) {
+    expect(
+      connectedPoles.length,
+      `pole ${poleId} exceeds 5 copper wires`,
+    ).toBeLessThanOrEqual(5);
   }
   const queue = [...connected];
   while (queue.length) {
@@ -1024,3 +1044,100 @@ test.each(["standard", "compact"])(
     }
   },
 );
+
+test("D6: compact and multi-section blueprints never exceed Factorio's 5-wire limit per pole", () => {
+  for (const patch of [
+    {},
+    { outputs: [{ recipe: "electronic-circuit", rate: 120 }], fromOre: true },
+    { outputs: [{ recipe: "electronic-circuit", rate: 300 }], fromOre: true },
+  ]) {
+    const layout = build(patch, { compact: true });
+    inspect(layout);
+    expect(validateBlueprintString(encodeBlueprint(layout.blueprint))).toEqual({
+      ok: true,
+      errors: [],
+    });
+  }
+});
+
+test("D7: fluid pipeline extent stays <= 320 in compact mode when feasible and fails loudly otherwise", () => {
+  const large = planProduction({
+    ...DEFAULT_CONFIG,
+    spaceAge: true,
+    assembler: "assembling-machine-2",
+    belt: "turbo-transport-belt",
+    inputStackSize: 4,
+    outputStackSize: 4,
+    maxMachines: 1000,
+    intermediates: false,
+    outputs: [{ recipe: "electric-engine-unit", rate: 3600 }],
+  });
+  const compactLayout = createLayout(large, { compact: true });
+  inspect(compactLayout);
+  expect(() => createLayout(large, { compact: false })).toThrow(/320/);
+}, 30000);
+
+test("D8: compactArrangement minimizes actual footprint area (copper-cable count=33)", () => {
+  const layout = build(
+    {
+      intermediates: false,
+      outputs: [{ recipe: "copper-cable", rate: 1 }],
+      machineOverrides: { "copper-cable": { count: 33 } },
+    },
+    { compact: true },
+  );
+  inspect(layout);
+  expect(layout.footprint).toEqual({ width: 27, height: 42, area: 1134 });
+});
+
+test("D1-D7/E2: deterministic seeded property check across standard and compact layouts", () => {
+  let seed = 2026;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const pick = (items) => items[Math.floor(rand() * items.length)];
+  const belts = Object.keys(BELTS);
+  let checked = 0;
+  for (let i = 0; i < 30; i++) {
+    const spaceAge = rand() < 0.6;
+    const belt = spaceAge ? pick(belts) : pick(belts.filter((b) => b !== "turbo-transport-belt"));
+    const chosen = new Set();
+    const outputs = [];
+    for (let j = 0; j < 1 + Math.floor(rand() * 3); j++) {
+      const id = pick(RECIPES).id;
+      if (chosen.has(id)) continue;
+      chosen.add(id);
+      outputs.push({ recipe: id, rate: Number((1 + rand() * 80).toFixed(2)) });
+    }
+    const plan = planProduction({
+      ...DEFAULT_CONFIG,
+      spaceAge,
+      belt,
+      inputStackSize: spaceAge ? pick([1, 2, 3, 4]) : 1,
+      outputStackSize: spaceAge ? pick([1, 2, 3, 4]) : 1,
+      assembler: pick(["assembling-machine-1", "assembling-machine-2", "assembling-machine-3"]),
+      electronicsMachine: spaceAge ? pick(["assembling", "electromagnetic-plant"]) : "assembling",
+      intermediates: rand() < 0.8,
+      fromOre: rand() < 0.5,
+      maxMachines: 120,
+      outputs,
+    });
+    if (plan.issues.length) continue;
+    for (const compact of [false, true]) {
+      let layout;
+      try {
+        layout = createLayout(plan, { compact });
+      } catch (error) {
+        if (/Factorio 2\.0 limit is 320/.test(error.message)) continue;
+        throw error;
+      }
+      inspect(layout);
+      expect(
+        layout.blueprint.blueprint.entities.filter((e) => MACHINES[e.name]).length,
+      ).toBe(plan.machineCount);
+      checked++;
+    }
+  }
+  expect(checked).toBeGreaterThan(30);
+}, 30000);

@@ -375,6 +375,17 @@ test("a supply limit below demand is flagged on its own field", () => {
   expect(limit).toHaveAttribute("aria-invalid", "true");
   expect(screen.getByText(/limit is 50 short/)).toBeInTheDocument();
   expect(screen.getByLabelText("Copper plate supply limit")).not.toHaveAttribute("aria-invalid");
+
+  // E1: Tiny deficit rejected by rateExceeds must also mark the field invalid.
+  fireEvent.change(limit, { target: { value: "59.99999999" } });
+  expect(screen.getByRole("alert")).toHaveTextContent(/Iron plate needs/);
+  expect(limit).toHaveAttribute("aria-invalid", "true");
+
+  // Negative limits show a non-negative error rather than a misleading "short" delta.
+  fireEvent.change(limit, { target: { value: "-5" } });
+  expect(limit).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByText(/must be 0 or greater/i, { selector: "strong" })).toBeInTheDocument();
+  expect(screen.queryByText(/limit is 65 short/)).not.toBeInTheDocument();
 });
 
 test("output feedback uses singular units and shows multi-lane auto-split without blocking export", () => {

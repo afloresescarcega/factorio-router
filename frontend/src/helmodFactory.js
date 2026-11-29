@@ -17,7 +17,12 @@ export class HelmodFactory {
         const luaString = HelmodFactory.pythonToLua(data);
         const wrappedLua = `do local _=${luaString};return _;end`;
         const compressedData = pako.deflate(wrappedLua);
-        return btoa(String.fromCodePoint(...compressedData));
+        let binary = '';
+        const CHUNK = 0x8000;
+        for (let offset = 0; offset < compressedData.length; offset += CHUNK) {
+            binary += String.fromCodePoint(...compressedData.subarray(offset, offset + CHUNK));
+        }
+        return btoa(binary);
     }
 
     static luaToPython(luaString) {
@@ -30,22 +35,37 @@ export class HelmodFactory {
             while (i < s.length && /\s/.test(s[i])) i++;
         }
 
+        function isKeyword(keyword) {
+            return s.startsWith(keyword, i) && !/\w/.test(s[i + keyword.length] ?? '');
+        }
+
+        function parseString() {
+            const quote = s[i++];
+            let value = '';
+            while (i < s.length && s[i] !== quote) {
+                if (s[i] === '\\' && i + 1 < s.length) {
+                    value += s[i + 1];
+                    i += 2;
+                } else {
+                    value += s[i++];
+                }
+            }
+            if (s[i] !== quote) throw new Error(`Unterminated string at ${i}`);
+            i++;
+            return value;
+        }
+
         function parseValue() {
             skipWhitespace();
             if (s[i] === '{') {
                 return parseTable();
             }
             if (s[i] === '"' || s[i] === "'") {
-                const quote = s[i];
-                const end = s.indexOf(quote, i + 1);
-                if (end === -1) throw new Error(`Unterminated string at ${i}`);
-                const value = s.slice(i + 1, end);
-                i = end + 1;
-                return value;
+                return parseString();
             }
-            if (s.startsWith('true', i)) { i += 4; return true; }
-            if (s.startsWith('false', i)) { i += 5; return false; }
-            if (s.startsWith('nil', i)) { i += 3; return null; }
+            if (isKeyword('true')) { i += 4; return true; }
+            if (isKeyword('false')) { i += 5; return false; }
+            if (isKeyword('nil')) { i += 3; return null; }
 
             const rest = s.slice(i);
             let match = rest.match(/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/);
@@ -62,13 +82,13 @@ export class HelmodFactory {
         }
 
         function parseBracketKey() {
-            const end = s.indexOf(']', i);
-            if (end === -1) throw new Error(`Unterminated '[' key at ${i}`);
-            let key = s.slice(i + 1, end).trim();
-            if (key.startsWith('"') || key.startsWith("'")) {
-                key = key.slice(1, -1);
-            }
-            i = end + 1;
+            const start = i;
+            i++; // consume '['
+            skipWhitespace();
+            const key = String(parseValue());
+            skipWhitespace();
+            if (s[i] !== ']') throw new Error(`Unterminated '[' key at ${start}`);
+            i++;
             skipWhitespace();
             if (s[i] !== '=') throw new Error(`Expected '=' after key at ${i}`);
             i++;
@@ -114,9 +134,18 @@ export class HelmodFactory {
         return parseValue();
     }
 
+    static escapeLuaString(str) {
+        return str.replaceAll('\\', String.raw`\\`).replaceAll('"', String.raw`\"`);
+    }
+
     static luaKey(k) {
-        if (typeof k === 'string' && !/^[a-zA-Z_]\w*$/.test(k)) {
-            return `["${k}"]`;
+        const reserved = new Set([
+            'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for',
+            'function', 'goto', 'if', 'in', 'local', 'nil', 'not', 'or',
+            'repeat', 'return', 'then', 'true', 'until', 'while',
+        ]);
+        if (typeof k === 'string' && (!/^[a-zA-Z_]\w*$/.test(k) || reserved.has(k))) {
+            return `["${HelmodFactory.escapeLuaString(k)}"]`;
         }
         return k;
     }
@@ -135,7 +164,7 @@ export class HelmodFactory {
             return HelmodFactory.objectToLua(data);
         }
         if (typeof data === 'string') {
-            return `"${data}"`;
+            return `"${HelmodFactory.escapeLuaString(data)}"`;
         }
         if (typeof data === 'boolean') {
             return data ? 'true' : 'false';

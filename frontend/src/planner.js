@@ -22,6 +22,7 @@ export const recipeById = Object.fromEntries(
 );
 export const MAX_OUTPUTS = RECIPES.length;
 export const MAX_MACHINES = 1000;
+export const MAX_OUTPUT_RATE = 100000;
 export const DEFAULT_CONFIG = {
   outputs: [{ recipe: "electronic-circuit", rate: 60 }],
   assembler: "assembling-machine-2",
@@ -89,7 +90,7 @@ export function craftingCapacity(recipe, factory, outputStackSize = 1) {
   );
 }
 
-function positive(value, label, max = 100000) {
+function positive(value, label, max = MAX_OUTPUT_RATE) {
   const number = numericRate(value);
   if (!Number.isFinite(number) || number <= 0 || number > max)
     throw new Error(`${label} must be greater than 0 and at most ${max}.`);
@@ -266,7 +267,17 @@ export function finishPlan(units, inputs, outputs, config = {}) {
     throw new Error("Choose a standard or compact layout.");
   const maxMachines = Number(config.maxMachines ?? 200);
   const ordered = orderedUnits(units.map((unit) => validateUnit(unit, effectiveConfig)));
+  if (!Array.isArray(outputs) || !outputs.length)
+    throw new Error("Add at least one output target.");
   const normalizedInputs = inputs.map(normalizeInput);
+  const producedItems = new Set(ordered.map((unit) => unit.results[0].name));
+  const consumedItems = new Set(
+    ordered.flatMap((unit) => unit.ingredients.map((item) => item.name)),
+  );
+  for (const input of normalizedInputs) {
+    if (producedItems.has(input.name) || !consumedItems.has(input.name))
+      throw new Error(`Invalid external input: ${input.name}.`);
+  }
   const machineCount = ordered.reduce((sum, unit) => sum + unit.count, 0);
   if (!machineCount) throw new Error("Add at least one production step.");
   const issues = [];
@@ -284,7 +295,8 @@ export function finishPlan(units, inputs, outputs, config = {}) {
       (unit) =>
         Array.isArray(unit.sectionCounts) &&
         unit.sectionCounts.length === neededSections &&
-        unit.sectionCounts.every((count) => count >= 1),
+        unit.sectionCounts.every((count) => Number.isInteger(count) && count >= 1) &&
+        unit.sectionCounts.reduce((sum, count) => sum + count, 0) === unit.count,
     );
   let sections = neededSections;
   if (sections === 1) {
@@ -324,7 +336,7 @@ export function finishPlan(units, inputs, outputs, config = {}) {
       for (const unit of ordered) {
         unit.sectionCounts = splitCount(unit.count, sections);
       }
-    } else if (config.sections === undefined) {
+    } else {
       const hasEnoughMachines = ordered.every(
         (unit) => unit.count >= neededSections,
       );
@@ -471,6 +483,8 @@ export function planProduction(config) {
     const rate = positive(numericRate(output.rate) * rateScale(rateUnit, belt, outputStackSize), "Output rate (items/min)");
     addRate(targets, output.recipe, rate);
   }
+  for (const [name, rate] of targets)
+    positive(rate, `Output rate for ${title(name)} (items/min)`);
   // A requested output that is also an intermediate must be produced locally.
   for (const item of targets.keys()) supplied.delete(item);
   for (const [name, rate] of targets) requireItem(name, rate, new Set(), true);
@@ -500,13 +514,15 @@ export function planProduction(config) {
     const machine = MACHINES[factory];
     if (!machine || !canCraft(machine, recipe))
       throw new Error(`Select a compatible machine for ${recipe.name}.`);
-    const perSectionRequired = Math.max(
-      1,
-      Math.ceil(
-        crafts / sections / craftingCapacity(recipe, factory, outputStackSize) -
-          1e-9,
-      ),
-    );
+    const perSectionCrafts = crafts / sections;
+    const unitCapacity = craftingCapacity(recipe, factory, outputStackSize);
+    let perSectionRequired = Math.max(1, Math.ceil(perSectionCrafts / unitCapacity));
+    if (
+      perSectionRequired > 1 &&
+      !rateExceeds(perSectionCrafts, (perSectionRequired - 1) * unitCapacity)
+    ) {
+      perSectionRequired -= 1;
+    }
     const required = perSectionRequired * sections;
     const isAuto = override.count === undefined || override.count === "";
     let count = isAuto ? required : Number(override.count);

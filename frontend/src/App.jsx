@@ -4,6 +4,7 @@ import {
   BELTS,
   DEFAULT_CONFIG,
   MAX_MACHINES,
+  MAX_OUTPUT_RATE,
   MAX_OUTPUTS,
   canCraft,
   planProduction,
@@ -21,6 +22,7 @@ import {
   convertRateUnit,
   fluidRateScale,
   numericRate,
+  rateExceeds,
   rateScale,
   requiredLanes,
 } from "./transport.js";
@@ -359,7 +361,7 @@ export default function App() {
                     id={`rate-${i}`}
                     type="number"
                     min="0"
-                    max={100000 / outputScale}
+                    max={MAX_OUTPUT_RATE / outputScale}
                     step="any"
                     value={output.rate}
                     onChange={(e) => updateOutput(i, { rate: e.target.value })}
@@ -572,15 +574,19 @@ export default function App() {
                 const isFluid = input.type === "fluid";
                 const scale = isFluid ? fluidRateScale(config.rateUnit) : inputScale;
                 const need = input.rate / scale;
-                const limit = numericRate(config.inputLimits[input.name]);
-                const short = Number.isFinite(limit) && limit < need * (1 - 1e-9);
+                const rawLimit = config.inputLimits[input.name];
+                const hasLimit = rawLimit !== undefined && rawLimit !== "";
+                const limit = numericRate(rawLimit);
+                const invalidLimit = hasLimit && (!Number.isFinite(limit) || limit < 0);
+                const short =
+                  hasLimit && !invalidLimit && rateExceeds(input.rate, limit * scale);
                 const unitLabel = inputUnitLabel(isFluid, config.rateUnit);
                 const canBuildLocally =
                   config.intermediates &&
                   config.externalItems.includes(input.name) &&
                   Object.hasOwn(recipeById, input.name);
                 return (
-                <div className={`input-row ${short ? "over-limit" : ""}`} key={input.name}>
+                <div className={`input-row ${short || invalidLimit ? "over-limit" : ""}`} key={input.name}>
                   <div className="input-meta">
                     <label htmlFor={`supply-${input.name}`}>
                       {title(input.name)}
@@ -594,6 +600,7 @@ export default function App() {
                         Needs {formatRate(need)} {unitLabel}
                         {plan.sections > 1 &&
                           ` · ${plan.sections} ${isFluid ? "pipes" : "lanes"} of ${formatRate(need / plan.sections)}`}
+                        {invalidLimit && <strong> · must be 0 or greater</strong>}
                         {short && <strong> · limit is {formatRate(need - limit)} short</strong>}
                       </small>
                     </label>
@@ -621,7 +628,7 @@ export default function App() {
                     step="any"
                     placeholder="Unlimited"
                     value={config.inputLimits[input.name] ?? ""}
-                    aria-invalid={short || undefined}
+                    aria-invalid={short || invalidLimit || undefined}
                     onChange={(e) =>
                       update({
                         inputLimits: {

@@ -125,4 +125,21 @@ describe('HelmodFactory encode/decode round-trip', () => {
     const decoded = HelmodFactory.decodeHelmod(withWhitespace);
     expect(decoded).toEqual(data);
   });
+
+  test('C7: round-trips keyword-prefixed keys, reserved keys, escaped quotes, brackets, and large payloads', () => {
+    const data = {
+      true_count: 1,
+      false_alarm: 2,
+      nil_value: 3,
+      nil: 4,
+      true: 5,
+      quote: 'a"b\\c',
+      'a]b': 6,
+    };
+    expect(HelmodFactory.luaToPython(HelmodFactory.pythonToLua(data))).toEqual(data);
+    const large = Object.fromEntries(
+      Array.from({ length: 5000 }, (_, i) => [`k_${i}`, `val_${i}`]),
+    );
+    expect(HelmodFactory.decodeHelmod(HelmodFactory.encodeHelmod(large))).toEqual(large);
+  });
 });
