@@ -525,8 +525,11 @@ function placeBuses(ctx, sectionPlan, arrangement, sectionNumber) {
 function placeSolidLane(ctx, channel, lane, bend, endY) {
   const startY = ctx.compact ? -2 : -3;
   for (let y = startY; y < bend; y++) ctx.belt(channel, y, SOUTH);
-  const [step, direction] = lane > channel ? [1, EAST] : [-1, WEST];
-  for (let bx = channel; bx !== lane; bx += step) ctx.belt(bx, bend, direction);
+  if (lane > channel) {
+    for (let bx = channel; bx < lane; bx++) ctx.belt(bx, bend, EAST);
+  } else {
+    for (let bx = channel; bx > lane; bx--) ctx.belt(bx, bend, WEST);
+  }
   for (let y = bend; y <= endY; y++) ctx.belt(lane, y, SOUTH);
 }
 
@@ -719,72 +722,62 @@ function formatAnnotationLine(a) {
   return `${a.kind}${sectionLabel}: ${title(a.item)}${fluidLabel} ${formatRate(a.rate)}/min at (${a.x + 0.5}, ${a.y + 0.5})`;
 }
 
-export function createLayout(
-  plan,
-  { compact = plan.layoutMode === "compact" } = {},
-) {
-  if (plan.issues.length) throw new Error(plan.issues.join(" "));
-  const sections = plan.sections ?? 1;
-  if (sections > 1) {
-    for (const unit of plan.units) {
-      if (
-        !Array.isArray(unit.sectionCounts) ||
-        unit.sectionCounts.length !== sections ||
-        unit.sectionCounts.some((count) => !Number.isInteger(count) || count < 1) ||
-        unit.sectionCounts.reduce((sum, count) => sum + count, 0) !== unit.count
-      ) {
-        throw new Error(`Invalid section split for ${unit.recipe}.`);
-      }
+function buildSectionPlans(plan, sections) {
+  if (sections === 1) return [plan];
+  for (const unit of plan.units) {
+    if (
+      !Array.isArray(unit.sectionCounts) ||
+      unit.sectionCounts.length !== sections ||
+      unit.sectionCounts.some((count) => !Number.isInteger(count) || count < 1) ||
+      unit.sectionCounts.reduce((sum, count) => sum + count, 0) !== unit.count
+    ) {
+      throw new Error(`Invalid section split for ${unit.recipe}.`);
     }
   }
-  const sectionPlans =
-    sections === 1
-      ? [plan]
-      : Array.from({ length: sections }, (_, sectionIndex) => ({
-          ...plan,
-          units: plan.units.map((unit) => ({
-            ...unit,
-            count: unit.sectionCounts[sectionIndex],
-            crafts: unit.crafts / sections,
-          })),
-          inputs: plan.inputs.map((input) => ({
-            ...input,
-            rate: input.rate / sections,
-          })),
-          outputs: plan.outputs.map((output) => ({
-            ...output,
-            rate: output.rate / sections,
-          })),
-        }));
+  return Array.from({ length: sections }, (_, sectionIndex) => ({
+    ...plan,
+    units: plan.units.map((unit) => ({
+      ...unit,
+      count: unit.sectionCounts[sectionIndex],
+      crafts: unit.crafts / sections,
+    })),
+    inputs: plan.inputs.map((input) => ({
+      ...input,
+      rate: input.rate / sections,
+    })),
+    outputs: plan.outputs.map((output) => ({
+      ...output,
+      rate: output.rate / sections,
+    })),
+  }));
+}
+
+function arrangeSectionPlan(sectionPlan, compact) {
+  return compact
+    ? compactArrangement(sectionPlan)
+    : arrange(sectionPlan, false, MAX_PER_COLUMN);
+}
+
+function buildArrangements(sectionPlans, compact) {
   const arrangementCache = new Map();
-  let arrangements = sectionPlans.map((sectionPlan) => {
+  const rawArrangements = [];
+  for (const sectionPlan of sectionPlans) {
     const key = sectionPlan.units.map((unit) => unit.count).join(",");
     if (!arrangementCache.has(key)) {
-      arrangementCache.set(
-        key,
-        compact
-          ? compactArrangement(sectionPlan)
-          : arrange(sectionPlan, false, MAX_PER_COLUMN),
-      );
+      arrangementCache.set(key, arrangeSectionPlan(sectionPlan, compact));
     }
-    return arrangementCache.get(key);
-  });
-  const sharedLeftEdge = Math.min(...arrangements.map((a) => a.leftEdge));
-  const sharedRightEdge = Math.max(...arrangements.map((a) => a.rightEdge));
-  if (
-    arrangements.some(
-      (a) => a.leftEdge !== sharedLeftEdge || a.rightEdge !== sharedRightEdge,
-    )
-  ) {
-    arrangements = arrangements.map((a, index) =>
-      a.leftEdge === sharedLeftEdge && a.rightEdge === sharedRightEdge
-        ? a
-        : arrange(sectionPlans[index], compact, a.columnLimit, {
-            leftEdge: sharedLeftEdge,
-            rightEdge: sharedRightEdge,
-          }),
-    );
+    rawArrangements.push(arrangementCache.get(key));
   }
+  const sharedLeftEdge = Math.min(...rawArrangements.map((a) => a.leftEdge));
+  const sharedRightEdge = Math.max(...rawArrangements.map((a) => a.rightEdge));
+  const arrangements = rawArrangements.map((a, index) =>
+    a.leftEdge === sharedLeftEdge && a.rightEdge === sharedRightEdge
+      ? a
+      : arrange(sectionPlans[index], compact, a.columnLimit, {
+          leftEdge: sharedLeftEdge,
+          rightEdge: sharedRightEdge,
+        }),
+  );
   for (const arrangement of arrangements) {
     if (arrangement.maxFluidSpan > MAX_PIPE_EXTENT) {
       throw new Error(
@@ -792,6 +785,157 @@ export function createLayout(
       );
     }
   }
+  return { arrangements, sharedLeftEdge, sharedRightEdge };
+}
+
+function closestPolePair(polesA, polesB) {
+  let bestA = null;
+  let bestB = null;
+  let bestDist = Infinity;
+  for (const a of polesA) {
+    for (const b of polesB) {
+      const dist = Math.hypot(
+        a.position.x - b.position.x,
+        a.position.y - b.position.y,
+      );
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestA = a;
+        bestB = b;
+      }
+    }
+  }
+  return { bestA, bestB, bestDist };
+}
+
+function bridgeSectionPower(
+  sectionPolesList,
+  sharedLeftEdge,
+  sharedRightEdge,
+  occupied,
+  addPole,
+) {
+  // Bridge power between consecutive parallel sections using unoccupied interior
+  // tiles so all sections share one connected power grid without blocking edges.
+  for (let s = 0; s < sectionPolesList.length - 1; s++) {
+    const { bestA, bestB, bestDist } = closestPolePair(
+      sectionPolesList[s],
+      sectionPolesList[s + 1],
+    );
+    if (!bestA || !bestB || bestDist <= 9) continue;
+    const startTile = {
+      x: Math.round(bestA.position.x - 0.5),
+      y: Math.round(bestA.position.y - 0.5),
+    };
+    const goalTile = {
+      x: Math.round(bestB.position.x - 0.5),
+      y: Math.round(bestB.position.y - 0.5),
+    };
+    const corridor = {
+      minX: Math.min(sharedLeftEdge + 1, startTile.x, goalTile.x),
+      maxX: Math.max(sharedRightEdge - 1, startTile.x, goalTile.x),
+      minY: Math.min(startTile.y, goalTile.y) - 2,
+      maxY: Math.max(startTile.y, goalTile.y) + 2,
+    };
+    const path = findRelayPath(startTile, goalTile, occupied, corridor);
+    if (!path)
+      throw new Error("Unable to bridge power between parallel sections.");
+    for (const step of path) {
+      addPole(step.x, step.y);
+    }
+  }
+}
+
+function buildBlueprintMetadata(plan, sections, compact, hasFluids, annotations) {
+  const laneKind = hasFluids ? "belt lane and pipe" : "belt lane";
+  const intro = hasFluids
+    ? "Inputs enter from the west (belts for items, pipes for fluids); outputs leave to the east. Connect the poles to power."
+    : "Inputs enter from the west; outputs leave to the east. Connect the poles to power.";
+  const lines = [];
+  if (sections > 1) {
+    lines.push(
+      `Split into ${sections} parallel sections so every ${laneKind} stays within capacity.`,
+    );
+  }
+  lines.push(intro);
+  if (compact) {
+    lines.push(
+      "Compact layout: tightly packed machine columns and shared bus rows for separate material runs.",
+    );
+  }
+  lines.push(
+    ...annotations
+      .filter((a) => a.kind !== "machine")
+      .map(formatAnnotationLine),
+    ...plan.warnings,
+  );
+  const baseLabel =
+    "Router: " +
+    (plan.outputs.length > 3
+      ? `${plan.outputs.length} output targets`
+      : plan.outputs.map((output) => title(output.name)).join(", "));
+  const label = sections > 1 ? `${baseLabel} (${sections}×)` : baseLabel;
+  return { description: lines.join("\n"), label };
+}
+
+function computeLayoutMetrics(entities, firstArrangement, compact, sections) {
+  const extents = {
+    left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity,
+  };
+  const materialCounts = {};
+  for (const entity of entities) {
+    const [width, height] = entitySize(entity);
+    extents.left = Math.min(extents.left, entity.position.x - width / 2);
+    extents.right = Math.max(extents.right, entity.position.x + width / 2);
+    extents.top = Math.min(extents.top, entity.position.y - height / 2);
+    extents.bottom = Math.max(extents.bottom, entity.position.y + height / 2);
+    materialCounts[entity.name] = (materialCounts[entity.name] || 0) + 1;
+  }
+  const footprint = {
+    width: extents.right - extents.left,
+    height: extents.bottom - extents.top,
+  };
+  footprint.area = footprint.width * footprint.height;
+  const bounds =
+    compact || sections > 1
+      ? {
+          left: extents.left - 2,
+          top: extents.top - 3,
+          right: extents.right + 2,
+          bottom: extents.bottom + 2,
+        }
+      : {
+          left: firstArrangement.leftEdge - 2,
+          top: Math.min(...firstArrangement.buses.map((bus) => bus.row)) - 3,
+          right: firstArrangement.rightEdge + 2,
+          bottom: Math.max(
+            extents.bottom + 2,
+            ...firstArrangement.columns.map(
+              (column) =>
+                (column.count - 1) * column.geometry.rowSpacing +
+                column.geometry.size +
+                1,
+            ),
+          ),
+        };
+  const materials = Object.entries(materialCounts).map(([name, count]) => ({
+    name,
+    count,
+  }));
+  return { bounds, footprint, materials };
+}
+
+export function createLayout(
+  plan,
+  { compact = plan.layoutMode === "compact" } = {},
+) {
+  if (plan.issues.length) throw new Error(plan.issues.join(" "));
+  const sections = plan.sections ?? 1;
+  const sectionPlans = buildSectionPlans(plan, sections);
+  const { arrangements, sharedLeftEdge, sharedRightEdge } = buildArrangements(
+    sectionPlans,
+    compact,
+  );
   const tier = BELTS[plan.belt];
   const entities = [],
     occupied = new Set(),
@@ -895,80 +1039,30 @@ export function createLayout(
     );
   }
 
-  // Bridge power between consecutive parallel sections using unoccupied interior
-  // tiles so all sections share one connected power grid without blocking edges.
-  for (let s = 0; s < sections - 1; s++) {
-    let bestA = null,
-      bestB = null,
-      bestDist = Infinity;
-    for (const a of sectionPolesList[s]) {
-      for (const b of sectionPolesList[s + 1]) {
-        const dist = Math.hypot(
-          a.position.x - b.position.x,
-          a.position.y - b.position.y,
-        );
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestA = a;
-          bestB = b;
-        }
-      }
-    }
-    if (!bestA || !bestB || bestDist <= 9) continue;
-    const startTile = {
-      x: Math.round(bestA.position.x - 0.5),
-      y: Math.round(bestA.position.y - 0.5),
-    };
-    const goalTile = {
-      x: Math.round(bestB.position.x - 0.5),
-      y: Math.round(bestB.position.y - 0.5),
-    };
-    const corridor = {
-      minX: Math.min(sharedLeftEdge + 1, startTile.x, goalTile.x),
-      maxX: Math.max(sharedRightEdge - 1, startTile.x, goalTile.x),
-      minY: Math.min(startTile.y, goalTile.y) - 2,
-      maxY: Math.max(startTile.y, goalTile.y) + 2,
-    };
-    const path = findRelayPath(startTile, goalTile, occupied, corridor);
-    if (!path)
-      throw new Error("Unable to bridge power between parallel sections.");
-    for (const step of path) {
-      poles.push(add("medium-electric-pole", step.x, step.y));
-    }
-  }
+  bridgeSectionPower(
+    sectionPolesList,
+    sharedLeftEdge,
+    sharedRightEdge,
+    occupied,
+    (x, y) => poles.push(add("medium-electric-pole", x, y)),
+  );
 
   const emittedMachines = entities.filter((entity) => MACHINES[entity.name]).length;
   if (emittedMachines !== plan.machineCount)
     throw new Error(`Emitted ${emittedMachines} machines, expected ${plan.machineCount}.`);
   const wires = buildPoleWires(poles);
   const hasFluids = arrangements.some((a) => a.buses.some((bus) => bus.fluid));
-  const intro = hasFluids
-    ? "Inputs enter from the west (belts for items, pipes for fluids); outputs leave to the east. Connect the poles to power."
-    : "Inputs enter from the west; outputs leave to the east. Connect the poles to power.";
-  const description = [
-    ...(sections > 1
-      ? [
-          `Split into ${sections} parallel sections so every belt lane${hasFluids ? " and pipe" : ""} stays within capacity.`,
-        ]
-      : []),
-    intro,
-    ...(compact
-      ? ["Compact layout: tightly packed machine columns and shared bus rows for separate material runs."]
-      : []),
-    ...annotations
-      .filter((a) => a.kind !== "machine")
-      .map(formatAnnotationLine),
-    ...plan.warnings,
-  ].join("\n");
-  const baseLabel =
-    "Router: " +
-    (plan.outputs.length > 3
-      ? `${plan.outputs.length} output targets`
-      : plan.outputs.map((output) => title(output.name)).join(", "));
+  const { description, label } = buildBlueprintMetadata(
+    plan,
+    sections,
+    compact,
+    hasFluids,
+    annotations,
+  );
   const blueprint = {
     blueprint: {
       item: "blueprint",
-      label: sections > 1 ? `${baseLabel} (${sections}×)` : baseLabel,
+      label,
       description,
       version: 562949953421312,
       icons: plan.outputs
@@ -981,48 +1075,12 @@ export function createLayout(
       wires,
     },
   };
-  const extents = {
-    left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity,
-  };
-  for (const entity of entities) {
-    const [width, height] = entitySize(entity);
-    extents.left = Math.min(extents.left, entity.position.x - width / 2);
-    extents.right = Math.max(extents.right, entity.position.x + width / 2);
-    extents.top = Math.min(extents.top, entity.position.y - height / 2);
-    extents.bottom = Math.max(extents.bottom, entity.position.y + height / 2);
-  }
-  const footprint = {
-    width: extents.right - extents.left,
-    height: extents.bottom - extents.top,
-  };
-  footprint.area = footprint.width * footprint.height;
-  const firstArrangement = arrangements[0];
-  const bounds =
-    compact || sections > 1
-      ? {
-          left: extents.left - 2,
-          top: extents.top - 3,
-          right: extents.right + 2,
-          bottom: extents.bottom + 2,
-        }
-      : {
-          left: firstArrangement.leftEdge - 2,
-          top: Math.min(...firstArrangement.buses.map((bus) => bus.row)) - 3,
-          right: firstArrangement.rightEdge + 2,
-          bottom: Math.max(
-            extents.bottom + 2,
-            ...firstArrangement.columns.map(
-              (column) =>
-                (column.count - 1) * column.geometry.rowSpacing +
-                column.geometry.size +
-                1,
-            ),
-          ),
-        };
-  const materialCounts = {};
-  for (const entity of entities) {
-    materialCounts[entity.name] = (materialCounts[entity.name] || 0) + 1;
-  }
+  const { bounds, footprint, materials } = computeLayoutMetrics(
+    entities,
+    arrangements[0],
+    compact,
+    sections,
+  );
   return {
     blueprint,
     annotations,
@@ -1030,9 +1088,6 @@ export function createLayout(
     footprint,
     sections,
     sectionBounds,
-    materials: Object.entries(materialCounts).map(([name, count]) => ({
-      name,
-      count,
-    })),
+    materials,
   };
 }

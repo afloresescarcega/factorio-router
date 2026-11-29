@@ -39,7 +39,7 @@ export function requiredLanes(rate, capacity) {
 export function numericRate(value) {
   return typeof value === "number" || (typeof value === "string" && value.trim() !== "")
     ? Number(value)
-    : NaN;
+    : Number.NaN;
 }
 
 export function transportSettings(config = {}) {
