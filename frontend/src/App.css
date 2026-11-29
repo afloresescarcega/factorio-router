@@ -93,6 +93,8 @@
 
 * {
   box-sizing: border-box;
+  scrollbar-color: #6f6b66 #191614;
+  scrollbar-width: thin;
 }
 
 /* ---- The ground: dirt-and-concrete, not a flat colour ------- */
@@ -383,8 +385,8 @@ textarea::placeholder {
 }
 
 ::selection {
-  background: rgba(227, 152, 39, 0.45);
-  color: #fff8ec;
+  background: var(--orange);
+  color: #2a1600;
 }
 
 input,
@@ -1225,11 +1227,6 @@ footer::before {
 /* ============================================================
    SCROLLBARS — machined tracks
    ============================================================ */
-* {
-  scrollbar-color: #6f6b66 #191614;
-  scrollbar-width: thin;
-}
-
 ::-webkit-scrollbar {
   width: 12px;
   height: 12px;

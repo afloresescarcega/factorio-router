@@ -259,6 +259,169 @@ function unsplitReason(entry, neededSections, hasEnoughMachines) {
   return `Fixed machine counts cannot be split across ${neededSections} or more parallel sections without under-sizing a section.${hint}`;
 }
 
+function validateExternalInputs(ordered, normalizedInputs) {
+  const producedItems = new Set(ordered.map((unit) => unit.results[0].name));
+  const consumedItems = new Set(
+    ordered.flatMap((unit) => unit.ingredients.map((item) => item.name)),
+  );
+  for (const input of normalizedInputs) {
+    if (producedItems.has(input.name) || !consumedItems.has(input.name))
+      throw new Error(`Invalid external input: ${input.name}.`);
+  }
+}
+
+function hasExplicitSectionSplit(ordered, neededSections) {
+  return (
+    neededSections > 1 &&
+    ordered.every(
+      (unit) =>
+        Array.isArray(unit.sectionCounts) &&
+        unit.sectionCounts.length === neededSections &&
+        unit.sectionCounts.every((count) => Number.isInteger(count) && count >= 1) &&
+        unit.sectionCounts.reduce((sum, count) => sum + count, 0) === unit.count,
+    )
+  );
+}
+
+function canSplitSections(ordered, rawTransport, outputStackSize, count) {
+  const unitsFit = ordered.every((unit) => {
+    const minSlice = Math.floor(unit.count / count);
+    if (minSlice < 1) return false;
+    const sliceCapacity =
+      minSlice *
+      craftingCapacity(recipeById[unit.recipe], unit.factory, outputStackSize);
+    return !rateExceeds(unit.crafts / count, sliceCapacity);
+  });
+  if (!unitsFit) return false;
+  return rawTransport.every(
+    (entry) => !rateExceeds(entry.rate / count, entryCapacity(entry)),
+  );
+}
+
+function findSectionSplitCount(ordered, rawTransport, outputStackSize, neededSections) {
+  const minUnitCount = Math.min(...ordered.map((unit) => unit.count));
+  for (let candidate = neededSections; candidate <= minUnitCount; candidate++) {
+    if (canSplitSections(ordered, rawTransport, outputStackSize, candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function resolveSections(ordered, rawTransport, belt, outputStackSize, issues) {
+  const neededSections = Math.max(1, ...rawTransport.map((entry) => entry.lanes));
+  if (neededSections === 1) {
+    for (const unit of ordered) {
+      unit.sectionCounts ??= [unit.count];
+    }
+    return 1;
+  }
+  if (hasExplicitSectionSplit(ordered, neededSections)) {
+    return neededSections;
+  }
+  // Fixed-count callers (Helmod or direct finishPlan) feed every parallel
+  // section at 1/count of the total rate, so each unit's smallest integer
+  // slice must cover 1/count of its crafts within single-lane/pipe limits.
+  const resolved = findSectionSplitCount(
+    ordered,
+    rawTransport,
+    outputStackSize,
+    neededSections,
+  );
+  if (resolved !== null) {
+    for (const unit of ordered) {
+      unit.sectionCounts = splitCount(unit.count, resolved);
+    }
+    return resolved;
+  }
+  const hasEnoughMachines = ordered.every(
+    (unit) => unit.count >= neededSections,
+  );
+  for (const entry of rawTransport) {
+    const reason = unsplitReason(entry, neededSections, hasEnoughMachines);
+    const issue = checkTransportIssue(entry, belt, reason);
+    if (issue) issues.push(issue);
+  }
+  for (const unit of ordered) {
+    unit.sectionCounts = [unit.count];
+  }
+  return 1;
+}
+
+function checkInputLimitIssues(
+  normalizedInputs,
+  inputLimits,
+  { rateUnit, belt, inputStackSize },
+  issues,
+) {
+  for (const input of normalizedInputs) {
+    const raw = inputLimits?.[input.name];
+    if (raw === undefined || raw === "") continue;
+    const scale =
+      input.type === "fluid"
+        ? fluidRateScale(rateUnit)
+        : rateScale(rateUnit, belt, inputStackSize);
+    const limit = numericRate(raw) * scale;
+    if (!Number.isFinite(limit) || limit < 0) {
+      issues.push(
+        `Supply limit for ${title(input.name)} must be 0 or greater.`,
+      );
+      continue;
+    }
+    if (rateExceeds(input.rate, limit))
+      issues.push(
+        `${title(input.name)} needs ${formatRate(input.rate)}/min, but only ${formatRate(limit)}/min is available.`,
+      );
+  }
+}
+
+const STACK_RESEARCH_NAMES = [
+  "",
+  "",
+  "Stack inserter",
+  "Transport belt capacity 1",
+  "Transport belt capacity 2",
+];
+
+function buildPlanWarnings({
+  sections,
+  belt,
+  hasFluids,
+  inputStackSize,
+  outputStackSize,
+}) {
+  const stackBudgetNote =
+    outputStackSize > 1 ? `, ${90 * outputStackSize} for stack outputs` : "";
+  const warnings = [
+    `Sizing includes conservative inserter budgets (90 items/min for fast, 45 for long-handed${stackBudgetNote}). Normal quality, no modules. Actual belt loading can affect throughput; verify the line in Factorio.`,
+  ];
+  if (sections > 1) {
+    const pipeNote = hasFluids ? " and pipe" : "";
+    warnings.push(
+      `Split into ${sections} parallel sections so every ${BELTS[belt].name.toLowerCase()} lane${pipeNote} stays within capacity. Feed each section's west entrances at 1/${sections} of the total rate.`,
+    );
+  }
+  if (hasFluids) {
+    warnings.push(
+      "Fluid ingredients are supplied by pipe (budgeted at 1,200 fluid/s per pipe). Connect each marked fluid pipe entrance.",
+    );
+  }
+  if (belt === "turbo-transport-belt") {
+    warnings.push("Green belts require Turbo transport belt research.");
+  }
+  if (inputStackSize > 1) {
+    warnings.push(
+      `Supply every external input in stacks of at least ${inputStackSize} items. The blueprint does not stack incoming supplies.`,
+    );
+  }
+  if (outputStackSize > 1) {
+    warnings.push(
+      `Stack inserters load all machine outputs, including intermediates, in batches of ${outputStackSize}. Requires ${STACK_RESEARCH_NAMES[outputStackSize]} research or higher. Allow time for full batches at startup.`,
+    );
+  }
+  return warnings;
+}
+
 export function finishPlan(units, inputs, outputs, config = {}) {
   const { belt, rateUnit, inputStackSize, outputStackSize, spaceAge } = transportSettings(config);
   const effectiveConfig = { ...config, spaceAge };
@@ -270,14 +433,7 @@ export function finishPlan(units, inputs, outputs, config = {}) {
   if (!Array.isArray(outputs) || !outputs.length)
     throw new Error("Add at least one output target.");
   const normalizedInputs = inputs.map(normalizeInput);
-  const producedItems = new Set(ordered.map((unit) => unit.results[0].name));
-  const consumedItems = new Set(
-    ordered.flatMap((unit) => unit.ingredients.map((item) => item.name)),
-  );
-  for (const input of normalizedInputs) {
-    if (producedItems.has(input.name) || !consumedItems.has(input.name))
-      throw new Error(`Invalid external input: ${input.name}.`);
-  }
+  validateExternalInputs(ordered, normalizedInputs);
   const machineCount = ordered.reduce((sum, unit) => sum + unit.count, 0);
   if (!machineCount) throw new Error("Add at least one production step.");
   const issues = [];
@@ -288,69 +444,13 @@ export function finishPlan(units, inputs, outputs, config = {}) {
     inputStackSize,
     outputStackSize,
   );
-  const neededSections = Math.max(1, ...rawTransport.map((entry) => entry.lanes));
-  const hasExplicitSplit =
-    neededSections > 1 &&
-    ordered.every(
-      (unit) =>
-        Array.isArray(unit.sectionCounts) &&
-        unit.sectionCounts.length === neededSections &&
-        unit.sectionCounts.every((count) => Number.isInteger(count) && count >= 1) &&
-        unit.sectionCounts.reduce((sum, count) => sum + count, 0) === unit.count,
-    );
-  let sections = neededSections;
-  if (sections === 1) {
-    for (const unit of ordered) {
-      if (!unit.sectionCounts) unit.sectionCounts = [unit.count];
-    }
-  } else if (!hasExplicitSplit) {
-    // Fixed-count callers (Helmod or direct finishPlan) feed every parallel
-    // section at 1/count of the total rate, so each unit's smallest integer
-    // slice must cover 1/count of its crafts within single-lane/pipe limits.
-    const canSplitAt = (count) => {
-      if (
-        !ordered.every((unit) => {
-          const minSlice = Math.floor(unit.count / count);
-          if (minSlice < 1) return false;
-          const sliceCapacity =
-            minSlice *
-            craftingCapacity(recipeById[unit.recipe], unit.factory, outputStackSize);
-          return !rateExceeds(unit.crafts / count, sliceCapacity);
-        })
-      )
-        return false;
-      return rawTransport.every(
-        (entry) => !rateExceeds(entry.rate / count, entryCapacity(entry)),
-      );
-    };
-    const minUnitCount = Math.min(...ordered.map((unit) => unit.count));
-    let resolved = null;
-    for (let candidate = neededSections; candidate <= minUnitCount; candidate++) {
-      if (canSplitAt(candidate)) {
-        resolved = candidate;
-        break;
-      }
-    }
-    if (resolved !== null) {
-      sections = resolved;
-      for (const unit of ordered) {
-        unit.sectionCounts = splitCount(unit.count, sections);
-      }
-    } else {
-      const hasEnoughMachines = ordered.every(
-        (unit) => unit.count >= neededSections,
-      );
-      for (const entry of rawTransport) {
-        const reason = unsplitReason(entry, neededSections, hasEnoughMachines);
-        const issue = checkTransportIssue(entry, belt, reason);
-        if (issue) issues.push(issue);
-      }
-      sections = 1;
-      for (const unit of ordered) {
-        unit.sectionCounts = [unit.count];
-      }
-    }
-  }
+  const sections = resolveSections(
+    ordered,
+    rawTransport,
+    belt,
+    outputStackSize,
+    issues,
+  );
   const transport = rawTransport.map((entry) => ({
     ...entry,
     perSectionRate: entry.rate / sections,
@@ -372,25 +472,20 @@ export function finishPlan(units, inputs, outputs, config = {}) {
         ? `This line needs ${machineCount} machines across ${sections} parallel sections; your budget is ${maxMachines}. Reduce the target, use a faster belt, or increase the budget.`
         : `This line needs ${machineCount} machines; your budget is ${maxMachines}. Reduce the target or increase the budget.`,
     );
-  for (const input of normalizedInputs) {
-    const raw = config.inputLimits?.[input.name];
-    if (raw === undefined || raw === "") continue;
-    const scale = input.type === "fluid"
-      ? fluidRateScale(rateUnit)
-      : rateScale(rateUnit, belt, inputStackSize);
-    const limit = numericRate(raw) * scale;
-    if (!Number.isFinite(limit) || limit < 0) {
-      issues.push(
-        `Supply limit for ${title(input.name)} must be 0 or greater.`,
-      );
-      continue;
-    }
-    if (rateExceeds(input.rate, limit))
-      issues.push(
-        `${title(input.name)} needs ${formatRate(input.rate)}/min, but only ${formatRate(limit)}/min is available.`,
-      );
-  }
+  checkInputLimitIssues(
+    normalizedInputs,
+    config.inputLimits,
+    { rateUnit, belt, inputStackSize },
+    issues,
+  );
   const hasFluids = normalizedInputs.some((input) => input.type === "fluid");
+  const warnings = buildPlanWarnings({
+    sections,
+    belt,
+    hasFluids,
+    inputStackSize,
+    outputStackSize,
+  });
   return {
     units: ordered,
     inputs: normalizedInputs,
@@ -404,18 +499,7 @@ export function finishPlan(units, inputs, outputs, config = {}) {
     bottlenecks,
     layoutMode,
     issues,
-    warnings: [
-      `Sizing includes conservative inserter budgets (90 items/min for fast, 45 for long-handed${outputStackSize > 1 ? `, ${90 * outputStackSize} for stack outputs` : ""}). Normal quality, no modules. Actual belt loading can affect throughput; verify the line in Factorio.`,
-      ...(sections > 1
-        ? [`Split into ${sections} parallel sections so every ${BELTS[belt].name.toLowerCase()} lane${hasFluids ? " and pipe" : ""} stays within capacity. Feed each section's west entrances at 1/${sections} of the total rate.`]
-        : []),
-      ...(hasFluids
-        ? ["Fluid ingredients are supplied by pipe (budgeted at 1,200 fluid/s per pipe). Connect each marked fluid pipe entrance."] : []),
-      ...(belt === "turbo-transport-belt"
-        ? ["Green belts require Turbo transport belt research."] : []),
-      ...(inputStackSize > 1 ? [`Supply every external input in stacks of at least ${inputStackSize} items. The blueprint does not stack incoming supplies.`] : []),
-      ...(outputStackSize > 1 ? [`Stack inserters load all machine outputs, including intermediates, in batches of ${outputStackSize}. Requires ${["", "", "Stack inserter", "Transport belt capacity 1", "Transport belt capacity 2"][outputStackSize]} research or higher. Allow time for full batches at startup.`] : []),
-    ],
+    warnings,
   };
 }
 
@@ -434,10 +518,7 @@ export function planProduction(config) {
     config.outputs.length > MAX_OUTPUTS
   )
     throw new Error(`Choose between 1 and ${MAX_OUTPUTS} output targets.`);
-  if (
-    !MACHINES[config.assembler] ||
-    !MACHINES[config.assembler].categories?.includes("crafting")
-  )
+  if (!MACHINES[config.assembler]?.categories?.includes("crafting"))
     throw new Error("Choose an assembling machine tier.");
   const demand = new Map(),
     factories = new Map(),

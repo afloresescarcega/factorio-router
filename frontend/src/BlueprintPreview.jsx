@@ -191,9 +191,9 @@ function BlueprintPreview({ layout }) {
           </button>
         </div>
       </div>
-      <div
+      <section
         className="preview-scroll"
-        tabIndex="0"
+        tabIndex={0} // NOSONAR: scrollable region needs keyboard focus to pan in Safari (WCAG 2.1.1)
         aria-label="Blueprint preview, scroll to pan when zoomed"
       >
         <svg
@@ -306,28 +306,16 @@ function BlueprintPreview({ layout }) {
               );
             })}
         </svg>
-      </div>
+      </section>
       <div className="legend">
-        <span>
-          <i style={{ background: COLORS.machine }} />
-          Machines
-        </span>
+        <span><i style={{ background: COLORS.machine }} />Machines</span>
         {hasChemicalPlant && <span><i style={{ background: "#d4846a" }} />Chemical plant</span>}
         {hasElectromagneticPlant && <span><i style={{ background: "#d8a143" }} />Electromagnetic plant</span>}
-        <span>
-          <i style={{ background: beltColor }} />
-          Belts & crossings
-        </span>
+        <span><i style={{ background: beltColor }} />Belts & crossings</span>
         {hasPipes && <span><i style={{ background: COLORS.pipe }} />Pipes</span>}
-        <span>
-          <i style={{ background: COLORS.inserter }} />
-          Inserters
-        </span>
+        <span><i style={{ background: COLORS.inserter }} />Inserters</span>
         {hasStackOutputs && <span><i style={{ background: "#c9ded3" }} />Stack outputs</span>}
-        <span>
-          <i style={{ background: COLORS.pole }} />
-          Power
-        </span>
+        <span><i style={{ background: COLORS.pole }} />Power</span>
       </div>
       <p className="preview-note">
         {sections > 1

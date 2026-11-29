@@ -80,6 +80,70 @@ function inputUnitLabel(isFluid, rateUnit) {
   if (rateUnit === "belts") return "belts";
   return rateUnit === "items/s" ? "/ sec" : "/ min";
 }
+function inputLimitHeader(rateUnit) {
+  if (rateUnit === "belts") return "BELT LIMIT";
+  return rateUnit === "items/s" ? "LIMIT / SEC" : "LIMIT / MIN";
+}
+function rateColumnHeading(rateUnit) {
+  if (rateUnit === "belts") return "Belts";
+  return rateUnit === "items/s" ? "Items / sec" : "Items / min";
+}
+function planHeading(plan) {
+  if (!plan) return "Your production line";
+  if (plan.outputs.length > 3) return `${plan.outputs.length} output targets`;
+  return plan.outputs.map((output) => title(output.name)).join(" + ");
+}
+function BlueprintViewPanel({ layout, plan, view, string }) {
+  if (!layout) {
+    const message = plan?.issues.length
+      ? "No blueprint yet. Fix the limits listed above and the preview returns."
+      : "The preview will appear when the line meets your constraints.";
+    return (
+      <div className="empty-preview">
+        <svg viewBox="0 0 48 42" width="48" height="42" aria-hidden="true">
+          <path d="M24 3 45 39H3Z" fill="none" stroke="currentColor" strokeWidth="3" strokeLinejoin="round" />
+          <path d="M24 16v11" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" />
+          <circle cx="24" cy="33" r="2.2" fill="currentColor" />
+        </svg>
+        <p>{message}</p>
+      </div>
+    );
+  }
+  if (view === "layout") {
+    return <BlueprintPreview layout={layout} />;
+  }
+  if (view === "materials") {
+    return (
+      <div className="materials-list">
+        {layout.materials.map((item) => (
+          <div key={item.name}>
+            <span>{title(item.name)}</span>
+            <strong>{item.count}</strong>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="export-panel">
+      <label htmlFor="blueprint-string">
+        Import this string in Factorio
+      </label>
+      <textarea
+        id="blueprint-string"
+        readOnly
+        value={string}
+        rows="9"
+        onFocus={(e) => e.target.select()}
+      />
+      <p className="help">
+        Copy the string, switch to Factorio, and use Import string
+        in the blueprint library. Supply the marked inputs and
+        connect power.
+      </p>
+    </div>
+  );
+}
 function formatBottleneckSummary(plan) {
   const top = plan.bottlenecks?.[0];
   if (!top) return "";
@@ -105,9 +169,11 @@ function inputSupplyHint(plan) {
     : ".";
   return `Feed each listed item at its marked belt entrance${fluidSuffix}`;
 }
+let nextOutputId = 1;
+const createOutput = (output) => ({ ...output, id: nextOutputId++ });
 const initialConfig = () => ({
   ...DEFAULT_CONFIG,
-  outputs: DEFAULT_CONFIG.outputs.map((output) => ({ ...output })),
+  outputs: DEFAULT_CONFIG.outputs.map(createOutput),
 });
 
 export default function App() {
@@ -259,10 +325,12 @@ export default function App() {
       );
       replaceConfig({
         ...DEFAULT_CONFIG,
-        outputs: imported.outputs.map(({ name, rate }) => ({
-          recipe: name,
-          rate: rate / outputScale,
-        })),
+        outputs: imported.outputs.map(({ name, rate }) =>
+          createOutput({
+            recipe: name,
+            rate: rate / outputScale,
+          }),
+        ),
         belt: config.belt,
         maxMachines: config.maxMachines,
         layoutMode: config.layoutMode,
@@ -346,7 +414,7 @@ export default function App() {
               )}
               <div className="output-targets">
               {config.outputs.map((output, i) => (
-                <div className="output-target" key={i}>
+                <div className="output-target" key={output.id}>
                 <div className="output-row">
                   <label className="sr-only" htmlFor={`rate-${i}`}>
                     Output rate {i + 1}
@@ -413,10 +481,10 @@ export default function App() {
                   update({
                     outputs: [
                       ...config.outputs,
-                      {
+                      createOutput({
                         recipe: ["iron-gear-wheel", ...RECIPES.map((recipe) => recipe.id)].find((id) => !selectedRecipes.includes(id)),
                         rate: 60 / outputScale,
-                      },
+                      }),
                     ],
                   })
                 }
@@ -429,7 +497,7 @@ export default function App() {
                   type="checkbox"
                   checked={config.intermediates}
                   onChange={(e) => update({ intermediates: e.target.checked })}
-                />
+                />{" "}
                 Build intermediate products
               </label>
               <p className="help">
@@ -449,7 +517,7 @@ export default function App() {
                 Space Age
               </label>
               <label className="field">
-                Default assembler
+                Default assembler{" "}
                 <select
                   value={config.assembler}
                   onChange={(e) =>
@@ -485,7 +553,7 @@ export default function App() {
               )}
               <div className="field-pair">
                 <label className="field">
-                  Belts
+                  Belts{" "}
                   <select
                     value={config.belt}
                     onChange={(e) => {
@@ -503,7 +571,7 @@ export default function App() {
                   </select>
                 </label>
                 <label className="field">
-                  Machine budget
+                  Machine budget{" "}
                   <input
                     type="number"
                     min="1"
@@ -537,7 +605,7 @@ export default function App() {
                   checked={config.fromOre}
                   onChange={(e) => update({ fromOre: e.target.checked })}
                   disabled={!config.intermediates}
-                />
+                />{" "}
                 Include electric smelting from ore
               </label>
               <label className="check-row">
@@ -549,7 +617,7 @@ export default function App() {
                       layoutMode: e.target.checked ? "compact" : "standard",
                     })
                   }
-                />
+                />{" "}
                 Compact layout
               </label>
               <p className="help">
@@ -562,7 +630,7 @@ export default function App() {
                 <h2>
                   <span className="step">03</span> Input supply
                 </h2>
-                <span className="unit">{config.rateUnit === "belts" ? "BELT LIMIT" : `LIMIT / ${config.rateUnit === "items/s" ? "SEC" : "MIN"}`}</span>
+                <span className="unit">{inputLimitHeader(config.rateUnit)}</span>
               </div>
               <p className="help">
                 Leave a limit blank for unlimited supply.{" "}
@@ -684,13 +752,7 @@ export default function App() {
           <div className="results">
             <section className="panel blueprint-panel">
               <div className="result-heading">
-                <h2>
-                  {plan
-                    ? plan.outputs.length > 3 ? `${plan.outputs.length} output targets` : plan.outputs
-                        .map((output) => title(output.name))
-                        .join(" + ")
-                    : "Your production line"}
-                </h2>
+                <h2>{planHeading(plan)}</h2>
                 <span className={`status-chip ${layout ? "" : "invalid"}`}>
                   {layout ? "Layout ready" : "Check constraints"}
                 </span>
@@ -780,49 +842,12 @@ export default function App() {
                 id={`view-${view}`}
                 aria-labelledby={`tab-${view}`}
               >
-                {!layout ? (
-                  <div className="empty-preview">
-                    <svg viewBox="0 0 48 42" width="48" height="42" aria-hidden="true">
-                      <path d="M24 3 45 39H3Z" fill="none" stroke="currentColor" strokeWidth="3" strokeLinejoin="round" />
-                      <path d="M24 16v11" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" />
-                      <circle cx="24" cy="33" r="2.2" fill="currentColor" />
-                    </svg>
-                    <p>
-                      {plan?.issues.length
-                        ? "No blueprint yet. Fix the limits listed above and the preview returns."
-                        : "The preview will appear when the line meets your constraints."}
-                    </p>
-                  </div>
-                ) : view === "layout" ? (
-                  <BlueprintPreview layout={layout} />
-                ) : view === "materials" ? (
-                  <div className="materials-list">
-                    {layout.materials.map((item) => (
-                      <div key={item.name}>
-                        <span>{title(item.name)}</span>
-                        <strong>{item.count}</strong>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="export-panel">
-                    <label htmlFor="blueprint-string">
-                      Import this string in Factorio
-                    </label>
-                    <textarea
-                      id="blueprint-string"
-                      readOnly
-                      value={string}
-                      rows="9"
-                      onFocus={(e) => e.target.select()}
-                    />
-                    <p className="help">
-                      Copy the string, switch to Factorio, and use Import string
-                      in the blueprint library. Supply the marked inputs and
-                      connect power.
-                    </p>
-                  </div>
-                )}
+                <BlueprintViewPanel
+                  layout={layout}
+                  plan={plan}
+                  view={view}
+                  string={string}
+                />
               </div>
               <div className="export-actions">
                 <p>
@@ -869,7 +894,7 @@ export default function App() {
                         <th>Recipe</th>
                         <th>Machine</th>
                         <th>Count</th>
-                        <th>{config.rateUnit === "belts" ? "Belts" : config.rateUnit === "items/s" ? "Items / sec" : "Items / min"}</th>
+                        <th>{rateColumnHeading(config.rateUnit)}</th>
                         <th>
                           <span className="sr-only">Supply source</span>
                         </th>
