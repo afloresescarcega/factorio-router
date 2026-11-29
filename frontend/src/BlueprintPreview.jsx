@@ -193,6 +193,8 @@ function BlueprintPreview({ layout }) {
       </div>
       <div
         className="preview-scroll"
+        role="region"
+        tabIndex={0} // NOSONAR: scrollable region needs keyboard focus to pan in Safari (WCAG 2.1.1)
         aria-label="Blueprint preview, scroll to pan when zoomed"
       >
         <svg

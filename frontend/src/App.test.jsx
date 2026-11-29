@@ -37,6 +37,11 @@ test("starts with a usable native plan and a preview of its exported entities", 
     screen.getByRole("heading", { name: "Plan the line. See the blueprint." }),
   ).toBeInTheDocument();
   expect(
+    screen.getByRole("region", {
+      name: "Blueprint preview, scroll to pan when zoomed",
+    }),
+  ).toHaveAttribute("tabindex", "0");
+  expect(
     screen.getByRole("img", { name: /Blueprint with/ }),
   ).toBeInTheDocument();
   const data = decodeBlueprint(showExport().value);
