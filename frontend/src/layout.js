@@ -198,8 +198,7 @@ function maxFluidExtent(columns, buses) {
         if (endY > maxEndY) maxEndY = endY;
       });
     }
-    const dy = maxEndY - bus.row;
-    maxSpan = Math.max(maxSpan, dx, dy);
+    maxSpan = Math.max(maxSpan, dx, maxEndY - bus.row);
   }
   return maxSpan;
 }
@@ -620,6 +619,91 @@ function placeColumn(ctx, column, isLast, sectionTag) {
   });
 }
 
+function wireEdgePush(heap, edge) {
+  let i = heap.length;
+  heap.push(edge);
+  while (i > 0) {
+    const parent = (i - 1) >> 1;
+    if (heap[i][0] >= heap[parent][0]) break;
+    [heap[i], heap[parent]] = [heap[parent], heap[i]];
+    i = parent;
+  }
+}
+
+function wireEdgePop(heap) {
+  const top = heap[0];
+  const last = heap.pop();
+  if (heap.length) {
+    heap[0] = last;
+    let i = 0;
+    while (true) {
+      const left = i * 2 + 1;
+      const right = left + 1;
+      let smallest = i;
+      if (left < heap.length && heap[left][0] < heap[smallest][0]) smallest = left;
+      if (right < heap.length && heap[right][0] < heap[smallest][0]) smallest = right;
+      if (smallest === i) break;
+      [heap[i], heap[smallest]] = [heap[smallest], heap[i]];
+      i = smallest;
+    }
+  }
+  return top;
+}
+
+function collectNearbyPoles(pole, buckets) {
+  const cx = Math.floor(pole.position.x / 9);
+  const cy = Math.floor(pole.position.y / 9);
+  const result = [];
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      const list = buckets.get(`${cx + dx},${cy + dy}`);
+      if (!list) continue;
+      for (const other of list) {
+        if (other === pole) continue;
+        const dist = Math.hypot(
+          pole.position.x - other.position.x,
+          pole.position.y - other.position.y,
+        );
+        if (dist <= 9) result.push([dist, other]);
+      }
+    }
+  }
+  return result;
+}
+
+// Explicit Factorio 2.0 copper-wire spanning tree: O(P log P) spatial-bucket
+// Prim's MST within the 9-tile reach and Factorio's 5-wire-per-pole limit.
+function buildPoleWires(poles) {
+  const buckets = new Map();
+  for (const pole of poles) {
+    const key = `${Math.floor(pole.position.x / 9)},${Math.floor(pole.position.y / 9)}`;
+    const list = buckets.get(key);
+    if (list) list.push(pole);
+    else buckets.set(key, [pole]);
+  }
+  const edgeHeap = [];
+  const wired = new Set([poles[0]]);
+  const degree = new Map(poles.map((pole) => [pole, 0]));
+  const wires = [];
+  for (const [dist, neighbor] of collectNearbyPoles(poles[0], buckets)) {
+    wireEdgePush(edgeHeap, [dist, poles[0], neighbor]);
+  }
+  while (wired.size < poles.length && edgeHeap.length) {
+    const [, a, b] = wireEdgePop(edgeHeap);
+    if (wired.has(b) || degree.get(a) >= MAX_POLE_WIRES) continue;
+    wires.push([a.entity_number, 5, b.entity_number, 5]);
+    degree.set(a, degree.get(a) + 1);
+    degree.set(b, degree.get(b) + 1);
+    wired.add(b);
+    for (const [dist, neighbor] of collectNearbyPoles(b, buckets)) {
+      if (!wired.has(neighbor)) wireEdgePush(edgeHeap, [dist, b, neighbor]);
+    }
+  }
+  if (wired.size !== poles.length)
+    throw new Error("The layout has a disconnected power pole.");
+  return wires;
+}
+
 function formatAnnotationLine(a) {
   const sectionLabel = a.section ? ` (section ${a.section})` : "";
   const fluidLabel = a.fluid ? " (pipe)" : "";
@@ -844,86 +928,10 @@ export function createLayout(
     }
   }
 
-  // Explicit Factorio 2.0 copper-wire spanning tree: O(P log P) spatial-bucket
-  // Prim's MST within the 9-tile reach and Factorio's 5-wire-per-pole limit.
   const emittedMachines = entities.filter((entity) => MACHINES[entity.name]).length;
   if (emittedMachines !== plan.machineCount)
     throw new Error(`Emitted ${emittedMachines} machines, expected ${plan.machineCount}.`);
-  const buckets = new Map();
-  for (const pole of poles) {
-    const key = `${Math.floor(pole.position.x / 9)},${Math.floor(pole.position.y / 9)}`;
-    const list = buckets.get(key);
-    if (list) list.push(pole);
-    else buckets.set(key, [pole]);
-  }
-  const nearbyPoles = (pole) => {
-    const cx = Math.floor(pole.position.x / 9);
-    const cy = Math.floor(pole.position.y / 9);
-    const result = [];
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        const list = buckets.get(`${cx + dx},${cy + dy}`);
-        if (!list) continue;
-        for (const other of list) {
-          if (other === pole) continue;
-          const dist = Math.hypot(
-            pole.position.x - other.position.x,
-            pole.position.y - other.position.y,
-          );
-          if (dist <= 9) result.push([dist, other]);
-        }
-      }
-    }
-    return result;
-  };
-  const edgeHeap = [];
-  const pushEdge = (edge) => {
-    let i = edgeHeap.length;
-    edgeHeap.push(edge);
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (edgeHeap[i][0] >= edgeHeap[p][0]) break;
-      [edgeHeap[i], edgeHeap[p]] = [edgeHeap[p], edgeHeap[i]];
-      i = p;
-    }
-  };
-  const popEdge = () => {
-    const top = edgeHeap[0];
-    const last = edgeHeap.pop();
-    if (edgeHeap.length) {
-      edgeHeap[0] = last;
-      let i = 0;
-      while (true) {
-        const l = i * 2 + 1, r = l + 1;
-        let m = i;
-        if (l < edgeHeap.length && edgeHeap[l][0] < edgeHeap[m][0]) m = l;
-        if (r < edgeHeap.length && edgeHeap[r][0] < edgeHeap[m][0]) m = r;
-        if (m === i) break;
-        [edgeHeap[i], edgeHeap[m]] = [edgeHeap[m], edgeHeap[i]];
-        i = m;
-      }
-    }
-    return top;
-  };
-  const wired = new Set([poles[0]]),
-    degree = new Map(poles.map((pole) => [pole, 0])),
-    wires = [];
-  for (const [dist, neighbor] of nearbyPoles(poles[0])) {
-    pushEdge([dist, poles[0], neighbor]);
-  }
-  while (wired.size < poles.length && edgeHeap.length) {
-    const [, a, b] = popEdge();
-    if (wired.has(b) || degree.get(a) >= MAX_POLE_WIRES) continue;
-    wires.push([a.entity_number, 5, b.entity_number, 5]);
-    degree.set(a, degree.get(a) + 1);
-    degree.set(b, degree.get(b) + 1);
-    wired.add(b);
-    for (const [dist, neighbor] of nearbyPoles(b)) {
-      if (!wired.has(neighbor)) pushEdge([dist, b, neighbor]);
-    }
-  }
-  if (wired.size !== poles.length)
-    throw new Error("The layout has a disconnected power pole.");
+  const wires = buildPoleWires(poles);
   const hasFluids = arrangements.some((a) => a.buses.some((bus) => bus.fluid));
   const intro = hasFluids
     ? "Inputs enter from the west (belts for items, pipes for fluids); outputs leave to the east. Connect the poles to power."
