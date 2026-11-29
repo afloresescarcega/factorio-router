@@ -17,7 +17,9 @@ export const NORTH = 0,
   WEST = 12;
 export const COLUMN_SPACING = 20,
   MAX_PER_COLUMN = 12,
-  SECTION_GAP = 3;
+  SECTION_GAP = 3,
+  MAX_POLE_WIRES = 5,
+  MAX_PIPE_EXTENT = 320;
 
 // Orient fluid-consuming machines so their first fluid input port opens EAST
 // at (x + right + 1, y + fluidPipeOffset):
@@ -167,12 +169,39 @@ function assignBusSpans(buses, plan, leftEdge, rightEdge) {
       bus.from = leftEdge;
       bus.to = Math.max(...bus.taps);
     } else {
+      if (bus.feeders.length && bus.taps.length) {
+        const maxFeeder = Math.max(...bus.feeders);
+        const minTap = Math.min(...bus.taps);
+        if (maxFeeder + 2 > minTap)
+          throw new Error(`Topological bus ordering violated for ${bus.item}.`);
+      }
       bus.from = bus.external ? leftEdge : Math.min(...bus.feeders);
       bus.to = bus.exported
         ? rightEdge
         : Math.max(...bus.taps.map((x) => x - 1), ...bus.feeders);
     }
   }
+}
+
+function maxFluidExtent(columns, buses) {
+  let maxSpan = 0;
+  for (const bus of buses) {
+    if (!bus.fluid) continue;
+    const dx = bus.to - bus.from;
+    let maxEndY = -1;
+    for (const column of columns) {
+      fluidIngredients(column.unit).forEach((fluid, fluidIndex) => {
+        if (fluid.name !== bus.item) return;
+        const endY =
+          (column.count - 1) * column.geometry.rowSpacing +
+          column.geometry.fluidPipeOffsets[fluidIndex];
+        if (endY > maxEndY) maxEndY = endY;
+      });
+    }
+    const dy = maxEndY - bus.row;
+    maxSpan = Math.max(maxSpan, dx, dy);
+  }
+  return maxSpan;
 }
 
 // Disjoint material runs can share a horizontal band. Include each branch
@@ -207,11 +236,12 @@ function arrange(plan, compact, columnLimit, fixedEdges = null) {
       const lastRow = (count - 1) * geometry.rowSpacing;
       const machineBottom = lastRow + geometry.size - 1;
       const hasFourSolids = solidIngredients(unit).length > 3;
-      const poleBottom =
-        compact && !hasFourSolids
+      const lowestExtra = hasFourSolids
+        ? lastRow + 4
+        : compact
           ? Math.floor((count - 1) / 2) * 2 * geometry.rowSpacing + geometry.size
           : lastRow + geometry.size;
-      return Math.max(machineBottom, poleBottom);
+      return Math.max(machineBottom, lowestExtra);
     }),
   );
   const top = Math.min(...buses.map((bus) => bus.row));
@@ -221,7 +251,8 @@ function arrange(plan, compact, columnLimit, fixedEdges = null) {
     leftEdge,
     rightEdge,
     columnLimit,
-    area: (rightEdge - leftEdge + 1) * (bottom - top + 1),
+    maxFluidSpan: maxFluidExtent(columns, buses),
+    area: (rightEdge - leftEdge + 1) * (bottom - top),
   };
 }
 
@@ -229,10 +260,19 @@ function compactArrangement(plan) {
   let best;
   // Search column heights rather than imposing a tall or wide shape. Geometry
   // alone is cheap to evaluate; entities are generated only for the winner.
+  // Prefer candidates whose fluid pipelines stay within Factorio 2.0's 320-tile extent.
   const maximum = Math.max(...plan.units.map((unit) => unit.count));
   for (let limit = 1; limit <= maximum; limit++) {
     const candidate = arrange(plan, true, limit);
-    if (!best || candidate.area < best.area) best = candidate;
+    const candidateOk = candidate.maxFluidSpan <= MAX_PIPE_EXTENT;
+    const bestOk = best && best.maxFluidSpan <= MAX_PIPE_EXTENT;
+    if (
+      !best ||
+      (candidateOk && !bestOk) ||
+      (candidateOk === bestOk && candidate.area < best.area)
+    ) {
+      best = candidate;
+    }
   }
   return best;
 }
@@ -592,6 +632,18 @@ export function createLayout(
 ) {
   if (plan.issues.length) throw new Error(plan.issues.join(" "));
   const sections = plan.sections ?? 1;
+  if (sections > 1) {
+    for (const unit of plan.units) {
+      if (
+        !Array.isArray(unit.sectionCounts) ||
+        unit.sectionCounts.length !== sections ||
+        unit.sectionCounts.some((count) => !Number.isInteger(count) || count < 1) ||
+        unit.sectionCounts.reduce((sum, count) => sum + count, 0) !== unit.count
+      ) {
+        throw new Error(`Invalid section split for ${unit.recipe}.`);
+      }
+    }
+  }
   const sectionPlans =
     sections === 1
       ? [plan]
@@ -599,9 +651,7 @@ export function createLayout(
           ...plan,
           units: plan.units.map((unit) => ({
             ...unit,
-            count:
-              unit.sectionCounts?.[sectionIndex] ??
-              Math.ceil(unit.count / sections),
+            count: unit.sectionCounts[sectionIndex],
             crafts: unit.crafts / sections,
           })),
           inputs: plan.inputs.map((input) => ({
@@ -642,6 +692,13 @@ export function createLayout(
           }),
     );
   }
+  for (const arrangement of arrangements) {
+    if (arrangement.maxFluidSpan > MAX_PIPE_EXTENT) {
+      throw new Error(
+        `Fluid pipe network spans ${arrangement.maxFluidSpan} tiles (Factorio 2.0 limit is ${MAX_PIPE_EXTENT}). Use compact layout, faster machines, or reduce the target.`,
+      );
+    }
+  }
   const tier = BELTS[plan.belt];
   const entities = [],
     occupied = new Set(),
@@ -664,6 +721,8 @@ export function createLayout(
     const [width, height] = entitySize(entity);
     const left = entity.position.x - width / 2,
       top = entity.position.y - height / 2;
+    if (!Number.isInteger(left) || !Number.isInteger(top))
+      throw new Error(`Unaligned entity ${name} at (${entity.position.x}, ${entity.position.y}).`);
     for (let dx = 0; dx < width; dx++)
       for (let dy = 0; dy < height; dy++) {
         const key = `${left + dx},${top + dy}`;
@@ -785,22 +844,82 @@ export function createLayout(
     }
   }
 
-  // Explicit Factorio 2.0 copper-wire spanning tree, within the 9-tile reach.
+  // Explicit Factorio 2.0 copper-wire spanning tree: O(P log P) spatial-bucket
+  // Prim's MST within the 9-tile reach and Factorio's 5-wire-per-pole limit.
+  const emittedMachines = entities.filter((entity) => MACHINES[entity.name]).length;
+  if (emittedMachines !== plan.machineCount)
+    throw new Error(`Emitted ${emittedMachines} machines, expected ${plan.machineCount}.`);
+  const buckets = new Map();
+  for (const pole of poles) {
+    const key = `${Math.floor(pole.position.x / 9)},${Math.floor(pole.position.y / 9)}`;
+    const list = buckets.get(key);
+    if (list) list.push(pole);
+    else buckets.set(key, [pole]);
+  }
+  const nearbyPoles = (pole) => {
+    const cx = Math.floor(pole.position.x / 9);
+    const cy = Math.floor(pole.position.y / 9);
+    const result = [];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const list = buckets.get(`${cx + dx},${cy + dy}`);
+        if (!list) continue;
+        for (const other of list) {
+          if (other === pole) continue;
+          const dist = Math.hypot(
+            pole.position.x - other.position.x,
+            pole.position.y - other.position.y,
+          );
+          if (dist <= 9) result.push([dist, other]);
+        }
+      }
+    }
+    return result;
+  };
+  const edgeHeap = [];
+  const pushEdge = (edge) => {
+    let i = edgeHeap.length;
+    edgeHeap.push(edge);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (edgeHeap[i][0] >= edgeHeap[p][0]) break;
+      [edgeHeap[i], edgeHeap[p]] = [edgeHeap[p], edgeHeap[i]];
+      i = p;
+    }
+  };
+  const popEdge = () => {
+    const top = edgeHeap[0];
+    const last = edgeHeap.pop();
+    if (edgeHeap.length) {
+      edgeHeap[0] = last;
+      let i = 0;
+      while (true) {
+        const l = i * 2 + 1, r = l + 1;
+        let m = i;
+        if (l < edgeHeap.length && edgeHeap[l][0] < edgeHeap[m][0]) m = l;
+        if (r < edgeHeap.length && edgeHeap[r][0] < edgeHeap[m][0]) m = r;
+        if (m === i) break;
+        [edgeHeap[i], edgeHeap[m]] = [edgeHeap[m], edgeHeap[i]];
+        i = m;
+      }
+    }
+    return top;
+  };
   const wired = new Set([poles[0]]),
-    wires = [],
-    queue = [poles[0]];
-  while (queue.length) {
-    const a = queue.pop();
-    for (const b of poles) {
-      if (wired.has(b)) continue;
-      const distance = Math.hypot(
-        a.position.x - b.position.x,
-        a.position.y - b.position.y,
-      );
-      if (distance > 9) continue;
-      wires.push([a.entity_number, 5, b.entity_number, 5]);
-      wired.add(b);
-      queue.push(b);
+    degree = new Map(poles.map((pole) => [pole, 0])),
+    wires = [];
+  for (const [dist, neighbor] of nearbyPoles(poles[0])) {
+    pushEdge([dist, poles[0], neighbor]);
+  }
+  while (wired.size < poles.length && edgeHeap.length) {
+    const [, a, b] = popEdge();
+    if (wired.has(b) || degree.get(a) >= MAX_POLE_WIRES) continue;
+    wires.push([a.entity_number, 5, b.entity_number, 5]);
+    degree.set(a, degree.get(a) + 1);
+    degree.set(b, degree.get(b) + 1);
+    wired.add(b);
+    for (const [dist, neighbor] of nearbyPoles(b)) {
+      if (!wired.has(neighbor)) pushEdge([dist, b, neighbor]);
     }
   }
   if (wired.size !== poles.length)

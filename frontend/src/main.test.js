@@ -224,3 +224,23 @@ test("Helmod imports sulfur, flying robot frames, and late-game science packs", 
     expect(blueprint.entities.filter((e) => e.recipe === science)).toHaveLength(2);
   }
 });
+
+test("C6: detects Space Age factories and ignored settings at odd nesting depths", () => {
+  const recipe = {
+    type: "recipe",
+    name: "electronic-circuit",
+    quality: "legendary",
+    beacons: { 1: { name: "beacon", count: 4 } },
+    factory: { name: "electromagnetic-plant", count: 2 },
+  };
+  for (const wrapped of [{ root: recipe }, { blocks: { 1: { recipe } } }]) {
+    const plan = planHelmodString(HelmodFactory.encodeHelmod(wrapped));
+    expect(plan.spaceAge).toBe(true);
+    expect(plan.warnings.join(" ")).toMatch(/modules, beacons, and non-normal quality/);
+  }
+});
+
+test("C8: rejects Helmod imports whose net output exceeds planProduction's 100,000 items/min limit", () => {
+  const encoded = encode([["copper-cable", "electromagnetic-plant", 1000]]);
+  expect(() => planHelmodString(encoded, { outputStackSize: 4 })).toThrow(/100000/);
+});

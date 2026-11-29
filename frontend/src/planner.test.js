@@ -8,6 +8,8 @@ import {
   productivityFor,
   recipeById,
 } from "./planner.js";
+import { RECIPES } from "./recipeCatalog.js";
+import { BELTS, rateExceeds } from "./transport.js";
 import { createLayout } from "./layout.js";
 
 const plan = (patch) => planProduction({ ...DEFAULT_CONFIG, ...patch });
@@ -523,4 +525,132 @@ test("sizes sulfur, battery, electric engine unit, productivity module, and flyi
 
   // Flying robot frame uses 4 solid ingredients (slots 0 & 3 fast inserters, 1 & 2 long-handed).
   expect(craftingCapacity(recipeById["flying-robot-frame"], "assembling-machine-3")).toBe(3.75);
+});
+
+test("C2: machine sizing uses rateExceeds tolerance and never produces utilization > 1", () => {
+  const rate = 37.5 * (1 + 5e-10);
+  const result = plan({ outputs: [{ recipe: "iron-plate", rate }] });
+  const unit = result.units[0];
+  expect(result.issues).toEqual([]);
+  expect(unit.count).toBe(2);
+  expect(unit.utilization).toBeLessThanOrEqual(1);
+  expect(
+    rateExceeds(
+      unit.crafts,
+      unit.count * craftingCapacity(recipeById["iron-plate"], unit.factory),
+    ),
+  ).toBe(false);
+});
+
+test("C3: merged duplicate outputs cannot bypass the 100,000 items/min output cap", () => {
+  expect(() =>
+    plan({
+      outputs: [
+        { recipe: "copper-cable", rate: 60000 },
+        { recipe: "copper-cable", rate: 60000 },
+      ],
+    }),
+  ).toThrow(/at most 100000/);
+});
+
+test("C4: direct finishPlan rejects empty outputs, unused/overlapping inputs, and unsplit config.sections", () => {
+  const unit = {
+    recipe: "copper-cable",
+    factory: "assembling-machine-2",
+    count: 1,
+    crafts: 300,
+  };
+  expect(() =>
+    finishPlan([unit], [{ name: "copper-plate", rate: 300 }], [], DEFAULT_CONFIG),
+  ).toThrow(/output target/);
+  expect(() =>
+    finishPlan(
+      [unit],
+      [
+        { name: "copper-plate", rate: 300 },
+        { name: "coal", rate: 10 },
+      ],
+      [{ name: "copper-cable", rate: 600 }],
+      DEFAULT_CONFIG,
+    ),
+  ).toThrow(/external input/);
+  expect(() =>
+    finishPlan(
+      [unit],
+      [
+        { name: "copper-plate", rate: 300 },
+        { name: "copper-cable", rate: 10 },
+      ],
+      [{ name: "copper-cable", rate: 600 }],
+      DEFAULT_CONFIG,
+    ),
+  ).toThrow(/external input/);
+  const unsplit = finishPlan(
+    [unit],
+    [{ name: "copper-plate", rate: 300 }],
+    [{ name: "copper-cable", rate: 600 }],
+    { ...DEFAULT_CONFIG, sections: 2 },
+  );
+  expect(unsplit.issues.length).toBeGreaterThan(0);
+  expect(() => createLayout(unsplit)).toThrow();
+});
+
+test("C1/C4/C5: seeded randomized plans conserve mass, keep inputs disjoint, order producers first, and sum sectionCounts", () => {
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const pick = (items) => items[Math.floor(rand() * items.length)];
+  const belts = Object.keys(BELTS);
+  for (let i = 0; i < 60; i++) {
+    const spaceAge = rand() < 0.6;
+    const belt = spaceAge ? pick(belts) : pick(belts.filter((b) => b !== "turbo-transport-belt"));
+    const chosen = new Set();
+    const outputs = [];
+    const targetCount = 1 + Math.floor(rand() * 4);
+    for (let j = 0; j < targetCount; j++) {
+      const id = pick(RECIPES).id;
+      if (chosen.has(id)) continue;
+      chosen.add(id);
+      outputs.push({ recipe: id, rate: Number((1 + rand() * 250).toFixed(2)) });
+    }
+    const result = plan({
+      spaceAge,
+      belt,
+      inputStackSize: spaceAge ? pick([1, 2, 3, 4]) : 1,
+      outputStackSize: spaceAge ? pick([1, 2, 3, 4]) : 1,
+      assembler: pick(["assembling-machine-1", "assembling-machine-2", "assembling-machine-3"]),
+      electronicsMachine: spaceAge ? pick(["assembling", "electromagnetic-plant"]) : "assembling",
+      intermediates: rand() < 0.8,
+      fromOre: rand() < 0.5,
+      maxMachines: 1000,
+      outputs,
+    });
+    const produced = new Set(result.units.map((u) => u.results[0].name));
+    for (const input of result.inputs) expect(produced.has(input.name)).toBe(false);
+    const indexByItem = new Map(result.units.map((u, idx) => [u.results[0].name, idx]));
+    const balance = new Map(result.inputs.map((item) => [item.name, item.rate]));
+    for (const [idx, unit] of result.units.entries()) {
+      const recipe = recipeById[unit.recipe];
+      for (const ing of recipe.ingredients) {
+        if (indexByItem.has(ing.name)) expect(indexByItem.get(ing.name)).toBeLessThan(idx);
+        balance.set(ing.name, (balance.get(ing.name) || 0) - ing.amount * unit.crafts);
+      }
+      for (const res of recipe.results) {
+        balance.set(
+          res.name,
+          (balance.get(res.name) || 0) +
+            res.amount * unit.crafts * (1 + productivityFor(recipe, unit.factory)),
+        );
+      }
+      if (!result.issues.length) {
+        expect(unit.sectionCounts).toHaveLength(result.sections);
+        expect(unit.sectionCounts.reduce((a, b) => a + b, 0)).toBe(unit.count);
+        expect(unit.utilization).toBeLessThanOrEqual(1 + 64 * Number.EPSILON);
+      }
+    }
+    for (const out of result.outputs) balance.set(out.name, balance.get(out.name) - out.rate);
+    for (const residual of balance.values()) expect(Math.abs(residual)).toBeLessThan(1e-7);
+  }
 });

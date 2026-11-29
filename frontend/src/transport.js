@@ -30,9 +30,10 @@ export const rateExceeds = (rate, capacity) =>
 
 export function requiredLanes(rate, capacity) {
   if (!rateExceeds(rate, capacity)) return 1;
-  const estimate = Math.max(2, Math.ceil(rate / capacity));
-  if (!rateExceeds(rate, (estimate - 1) * capacity)) return estimate - 1;
-  return estimate;
+  let lanes = Math.max(2, Math.ceil(rate / capacity));
+  while (lanes > 1 && !rateExceeds(rate / (lanes - 1), capacity)) lanes--;
+  while (rateExceeds(rate / lanes, capacity)) lanes++;
+  return lanes;
 }
 
 export function numericRate(value) {
