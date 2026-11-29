@@ -135,7 +135,7 @@ export class HelmodFactory {
     }
 
     static escapeLuaString(str) {
-        return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        return str.replaceAll('\\', String.raw`\\`).replaceAll('"', String.raw`\"`);
     }
 
     static luaKey(k) {

@@ -161,6 +161,12 @@ function resolveHorizontalEdges(columns, buses, compact, fixedEdges) {
   return { leftEdge, rightEdge: last.x + rightOfLast + rightMargin };
 }
 
+function assertBusOrder(bus) {
+  if (!bus.feeders.length || !bus.taps.length) return;
+  if (Math.max(...bus.feeders) + 2 > Math.min(...bus.taps))
+    throw new Error(`Topological bus ordering violated for ${bus.item}.`);
+}
+
 function assignBusSpans(buses, plan, leftEdge, rightEdge) {
   for (const bus of buses) {
     bus.external = plan.inputs.some((input) => input.name === bus.item);
@@ -168,18 +174,13 @@ function assignBusSpans(buses, plan, leftEdge, rightEdge) {
     if (bus.fluid) {
       bus.from = leftEdge;
       bus.to = Math.max(...bus.taps);
-    } else {
-      if (bus.feeders.length && bus.taps.length) {
-        const maxFeeder = Math.max(...bus.feeders);
-        const minTap = Math.min(...bus.taps);
-        if (maxFeeder + 2 > minTap)
-          throw new Error(`Topological bus ordering violated for ${bus.item}.`);
-      }
-      bus.from = bus.external ? leftEdge : Math.min(...bus.feeders);
-      bus.to = bus.exported
-        ? rightEdge
-        : Math.max(...bus.taps.map((x) => x - 1), ...bus.feeders);
+      continue;
     }
+    assertBusOrder(bus);
+    bus.from = bus.external ? leftEdge : Math.min(...bus.feeders);
+    bus.to = bus.exported
+      ? rightEdge
+      : Math.max(...bus.taps.map((x) => x - 1), ...bus.feeders);
   }
 }
 
@@ -235,11 +236,15 @@ function arrange(plan, compact, columnLimit, fixedEdges = null) {
       const lastRow = (count - 1) * geometry.rowSpacing;
       const machineBottom = lastRow + geometry.size - 1;
       const hasFourSolids = solidIngredients(unit).length > 3;
-      const lowestExtra = hasFourSolids
-        ? lastRow + 4
-        : compact
-          ? Math.floor((count - 1) / 2) * 2 * geometry.rowSpacing + geometry.size
-          : lastRow + geometry.size;
+      let lowestExtra;
+      if (hasFourSolids) {
+        lowestExtra = lastRow + 4;
+      } else if (compact) {
+        lowestExtra =
+          Math.floor((count - 1) / 2) * 2 * geometry.rowSpacing + geometry.size;
+      } else {
+        lowestExtra = lastRow + geometry.size;
+      }
       return Math.max(machineBottom, lowestExtra);
     }),
   );
@@ -650,22 +655,26 @@ function wireEdgePop(heap) {
   return top;
 }
 
+const BUCKET_OFFSETS = [
+  [-1, -1], [-1, 0], [-1, 1],
+  [0, -1], [0, 0], [0, 1],
+  [1, -1], [1, 0], [1, 1],
+];
+
 function collectNearbyPoles(pole, buckets) {
   const cx = Math.floor(pole.position.x / 9);
   const cy = Math.floor(pole.position.y / 9);
   const result = [];
-  for (let dx = -1; dx <= 1; dx++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      const list = buckets.get(`${cx + dx},${cy + dy}`);
-      if (!list) continue;
-      for (const other of list) {
-        if (other === pole) continue;
-        const dist = Math.hypot(
-          pole.position.x - other.position.x,
-          pole.position.y - other.position.y,
-        );
-        if (dist <= 9) result.push([dist, other]);
-      }
+  for (const [dx, dy] of BUCKET_OFFSETS) {
+    const list = buckets.get(`${cx + dx},${cy + dy}`);
+    if (!list) continue;
+    for (const other of list) {
+      if (other === pole) continue;
+      const dist = Math.hypot(
+        pole.position.x - other.position.x,
+        pole.position.y - other.position.y,
+      );
+      if (dist <= 9) result.push([dist, other]);
     }
   }
   return result;
