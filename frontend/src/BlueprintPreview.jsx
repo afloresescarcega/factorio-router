@@ -12,6 +12,8 @@ const COLORS = {
   inserter: "#7ca9fa",
   "stack-inserter": "#cae6c1",
   pipe: "#6ddad4",
+  input: "#f5b648",
+  output: "#8bda83",
   pole: "#e18956",
 };
 
@@ -151,9 +153,20 @@ function Entity({ entity }) {
   );
 }
 
-// Draw below the surface entities so a belt crossing the tunnel stays visible.
-// Pipe directions face the surface connection, opposite the buried run.
 const directions = { [NORTH]: [0, -1], [EAST]: [1, 0], [SOUTH]: [0, 1], [WEST]: [-1, 0] };
+
+function findUndergroundEnd(ends, name, { x, y }, travel) {
+  const [dx, dy] = directions[travel];
+  // Eleven tiles is the longest possible endpoint distance (turbo belt).
+  for (let distance = 1; distance <= 11; distance++) {
+    const x2 = x + dx * distance;
+    const y2 = y + dy * distance;
+    if (ends.get(`${name}:${x2},${y2}`) === travel) return { x: x2, y: y2 };
+  }
+  return null;
+}
+
+// Draw below the surface entities so a belt crossing the tunnel stays visible.
 function UndergroundLinks({ entities }) {
   const ends = new Map();
   const links = [];
@@ -167,33 +180,24 @@ function UndergroundLinks({ entities }) {
       ends.set(`${name}:${x},${y}`, direction);
     }
   }
-  for (const {
-    name,
-    direction,
-    type,
-    position: { x, y },
-  } of entities) {
+  for (const { name, direction, type, position } of entities) {
     const pipe = name === "pipe-to-ground";
     if (pipe ? direction !== WEST && direction !== NORTH : type !== "input") continue;
+    // Pipe directions face the surface connection, opposite the buried run.
     const travel = pipe ? (direction + 8) % 16 : direction;
-    const [dx, dy] = directions[travel];
-    // Eleven tiles is the longest possible endpoint distance (turbo belt).
-    for (let distance = 1; distance <= 11; distance++) {
-      const x2 = x + dx * distance;
-      const y2 = y + dy * distance;
-      if (ends.get(`${name}:${x2},${y2}`) !== travel) continue;
-      links.push(
-        <line
-          key={`${x},${y}`}
-          x1={x}
-          y1={y}
-          x2={x2}
-          y2={y2}
-          stroke={pipe ? COLORS.pipe : beltColor(name)}
-        />,
-      );
-      break;
-    }
+    const end = findUndergroundEnd(ends, name, position, travel);
+    if (!end) continue;
+    const { x, y } = position;
+    links.push(
+      <line
+        key={`${x},${y}`}
+        x1={x}
+        y1={y}
+        x2={end.x}
+        y2={end.y}
+        stroke={pipe ? COLORS.pipe : beltColor(name)}
+      />,
+    );
   }
   return (
     <g strokeWidth=".18" strokeDasharray=".36 .24" opacity=".72">
@@ -249,7 +253,7 @@ function portRate(port, { rateUnit, belt, inputStackSize, outputStackSize }) {
 function Port({ port, rate, scale, compact, width, shift }) {
   const input = port.kind === "input";
   const name = portName(port);
-  const accent = port.fluid ? COLORS.pipe : input ? "#f5b648" : "#8bda83";
+  const accent = port.fluid ? COLORS.pipe : COLORS[port.kind];
   const leader = 34;
   const offset = input ? -width - leader : leader;
   return (

@@ -1,4 +1,5 @@
 import React from "react";
+import { MACHINES } from "./recipeCatalog.js";
 
 const paths = {
   target:
@@ -97,7 +98,7 @@ function itemSymbol(name) {
   if (/circuit|processing-unit|module/.test(name)) return "circuit";
   if (/plate|plastic-bar|brick/.test(name)) return "plate";
   if (/ore$|^coal$|^stone$|^sulfur$/.test(name)) return "ore";
-  if (/^assembling-machine|plant|furnace/.test(name)) return "machine";
+  if (Object.hasOwn(MACHINES, name)) return "machine";
   if (name.endsWith("science-pack")) return "flask";
   if (name.includes("inserter")) return "inserter";
   if (/belt|splitter/.test(name)) return "belt";
