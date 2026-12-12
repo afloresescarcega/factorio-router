@@ -36,8 +36,8 @@ Open the local URL printed by Vite. `npm run build` produces a static site in `f
 
 1. Choose one or more outputs and their target rates. The unit selector switches the workspace between **items/min**, **items/s**, and **Belts**, converting existing targets and supply limits together. One belt means both lanes at the selected belt tier and the relevant input/output stack height. For example, 0.5 green belts at 4 high means 120 items/s or 7,200 items/min. When any input, intermediate, output, or fluid exceeds a single lane or pipe, the planner automatically batches the blueprint into parallel sub-sections wired into one power grid. In Belts mode, changing the tier or stack height changes the requested item rate; item-based targets stay fixed.
 2. Choose an assembler tier, belt tier, and total machine budget. Turn on **Space Age** to enable green belts, stacking, and the optional electromagnetic plant for compatible electronics recipes. Enable automatic intermediates to include recipes such as gears and cable. Enable electric smelting to start from ore. Turn on **Compact layout** to try tighter placement; leave it off for the original layout.
-3. Enter available input rates, or leave them blank for unlimited supply. You can supply any intermediate externally from the production table. **Belt stacking** settings appear when Space Age is enabled. Input stacks describe supplies that arrive already stacked; output stacks add stack inserters to every local producer, including intermediates. Stacking defaults to off and works with every belt tier.
-4. Inspect the generated machines, belts, crossings, inserters, and power network. Zoom and scroll to inspect details; input and output entrances are labeled. The build list shows all required entities. The footprint below the preview shows the exported layout's width and height in tiles, so you can compare standard and compact placement.
+3. Enter available input rates, or leave them blank for unlimited supply. On phones, tap **Machines & transport** or **Input supply** to open those settings. You can supply any intermediate externally from the production table. **Belt stacking** settings appear when Space Age is enabled. Input stacks describe supplies that arrive already stacked; output stacks add stack inserters to every local producer, including intermediates. Stacking defaults to off and works with every belt tier.
+4. Inspect the generated layout. Use **Expand layout** for more space, zoom in and drag or scroll to pan, then use **Fit** to see the whole line. Dashed lines mark underground connections. The build list shows all required entities. The footprint next to the view tabs gives the width and height in tiles.
 5. Copy or download the blueprint string and import it through Factorio's blueprint library. Connect power and supply each marked input.
 
 Changes recalculate the plan and preview together. Machine counts are sized automatically and may be overridden per recipe. Invalid targets and insufficient input, belt, or machine capacity block export; correcting them regenerates it. The app never retains an old blueprint as though it matched an invalid configuration.
@@ -58,7 +58,7 @@ Recipe values come from [Wube's versioned game data](https://github.com/wube/fac
 
 ## Optional CLI and Helmod import
 
-The app's optional Helmod panel accepts production lines using supported machines and recipes. It preserves machine counts, rounds positive fractional counts up, recalculates rates using this layout's transfer assumptions, and loads editable output targets, external inputs, and machine overrides. Electromagnetic-plant imports enable Space Age automatically. Helmod modules, beacons, and non-normal quality settings are reported as ignored; built-in electromagnetic-plant productivity is included where recipes allow it. Unsupported recipes, incompatible machines, nonfinite counts, and insufficient intermediate production produce errors instead of partial blueprints.
+Choose **Import Helmod** in the header to load a line. The panel accepts production lines using supported machines and recipes. It preserves machine counts, rounds positive fractional counts up, recalculates rates using this layout's transfer assumptions, and loads editable output targets, external inputs, and machine overrides. Electromagnetic-plant imports enable Space Age automatically. Helmod modules, beacons, and non-normal quality settings are reported as ignored; built-in electromagnetic-plant productivity is included where recipes allow it. Unsupported recipes, incompatible machines, nonfinite counts, and insufficient intermediate production produce errors instead of partial blueprints.
 
 The same JavaScript planner is available from the CLI:
 
@@ -102,7 +102,7 @@ Optional Helmod export ─> main.js adapter ────────────
 - `frontend/src/blueprintFactory.js`: blueprint JSON compression and encoding.
 - `frontend/validator/`: CLI/test schema and vanilla-name validation.
 
-The browser includes only React, ReactDOM, and pako. Ajv is an explicit CLI dependency; Vite, Vitest, jsdom, and Testing Library are development tooling. Create React App, the unused `factorio-blueprint` library, web-vitals, and the duplicate Python generator are removed.
+The browser bundles React, ReactDOM, pako and local fonts from Fontsource. Ajv is an explicit CLI dependency; Vite, Vitest, jsdom, and Testing Library are development tooling. Create React App, the unused `factorio-blueprint` library, web-vitals, and the duplicate Python generator are removed.
 
 ## Verify
 

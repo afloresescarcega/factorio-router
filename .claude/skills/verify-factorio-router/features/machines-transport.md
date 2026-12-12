@@ -7,7 +7,7 @@ The user picks the default assembler tier, belt tier, and machine budget, and ca
 - `mt-assembler` changes the default assembler (clears per-recipe overrides).
 - `mt-belt` changes belt tier (turbo only with Space Age).
 - `mt-budget` sets the machine budget; plans needing more machines fail.
-- `mt-space-age` toggles Space Age (header gains `· SPACE AGE`).
+- `mt-space-age` toggles Space Age in the header.
 - `mt-em-plant` switches electronics recipes to the electromagnetic plant.
 - `mt-stacking` sets input/output stack heights (Space Age only).
 - `mt-ore` adds electric smelting from ore.
@@ -15,7 +15,7 @@ The user picks the default assembler tier, belt tier, and machine budget, and ca
 
 ## How to get to it (user POV)
 
-- Panel `02 Machines & transport`: `Default assembler`, `Belts`, `Machine budget`, checkboxes `Space Age`, `Include electric smelting from ore`, `Compact layout`; with Space Age on, `Electronics machine` and the collapsible `Belt stacking` section.
+- Panel `Machines & transport`: `Default assembler`, `Belts`, `Machine budget`, checkboxes `Include electric smelting from ore`, `Compact layout`; with Space Age on, `Electronics machine` and the collapsible `Belt stacking` section.
 
 ## Driving it with fr-verify
 
@@ -23,7 +23,7 @@ Preconditions:
 
 - Default line.
 
-- **Space Age.** `get_by_role("checkbox", name="Space Age").check()`. The header text becomes `FACTORIO 2.0 · SPACE AGE · BELTS & PIPES` and `Electronics machine` appears.
+- **Space Age.** `get_by_role("checkbox", name="Space Age").check()`. The switch in the header turns on and `Electronics machine` appears.
 - **EM plant.** Select `electromagnetic-plant` in `Electronics machine`. `expect(get_by_role("combobox", name="Machine for Electronic circuit")).to_have_value("electromagnetic-plant")`. Download and confirm `ev.blueprint(...)["entityCounts"]` has `electromagnetic-plant`.
 - **Stacking.** Click `get_by_text("Belt stacking")`, select `2` in `get_by_label("Output stacks")`. The summary reads `Belt stacking` then `1× in · 2× out`; the exported blueprint contains `stack-inserter`.
 - **Belts.** `get_by_role("combobox", name=re.compile(r"^Belts")).select_option("fast-transport-belt")`; the blueprint's belts become `fast-transport-belt`. `turbo-transport-belt` is only an option while Space Age is on.

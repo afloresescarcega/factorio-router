@@ -12,7 +12,7 @@ The planner lists every material the line consumes and how much it needs. The us
 
 ## How to get to it (user POV)
 
-- Panel `03 Input supply`: one row per input with a number box (placeholder `Unlimited`).
+- Panel `Input supply`: one row per input with a number box (placeholder `Unlimited`).
 
 ## Driving it with fr-verify
 

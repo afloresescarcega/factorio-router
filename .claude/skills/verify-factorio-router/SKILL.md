@@ -73,7 +73,7 @@ Stable handles (all verified against the running app — prefer these over CSS):
 - Results: status chip text `Layout ready` / `Check constraints`; heading = output names joined with ` + `; `get_by_role("alert")` for constraint errors; tabs `get_by_role("tab", name="Layout" | "Build list" | "Blueprint string")`; preview `get_by_role("img", name=re.compile(r"^Blueprint with \d+ entities$"))`; `Zoom in` / `Fit` / `Zoom out` buttons; `get_by_label("Import this string in Factorio")` (blueprint textarea); text `Footprint: W × H tiles`; buttons `Download`, `Copy blueprint`; `get_by_role("status")` for action messages; `Undo`; `Reset example`.
 - Production table: `get_by_role("combobox", name="Machine for <Recipe>")`, `get_by_role("spinbutton", name="Count for <Recipe>")`, `get_by_role("row", name=re.compile("<Recipe>")).get_by_role("button", name="Supply externally")`.
 - Metrics have no ARIA handle: `page.locator(".metrics > div", has_text="entities").locator("strong")` (also `machines`, `production steps`, `input materials`).
-- Helmod: `get_by_text("Already have a Helmod export?")` (click to open), `get_by_role("textbox", name="Helmod export")`, `get_by_role("button", name="Import machine counts")`.
+- Helmod: `get_by_role("button", name="Import Helmod")` (click to open), `get_by_role("textbox", name="Helmod export")`, `get_by_role("button", name="Import machine counts")`.
 
 **The plan renders from a deferred copy of the config (`useDeferredValue`).** After any input change, wait for the end state with `from playwright.sync_api import expect` (`expect(loc).to_have_text(...)`, `to_have_value`, `to_have_count`) or `locator.wait_for()` — never read a metric immediately after `fill`/`select_option`; you will get the previous plan.
 
@@ -91,7 +91,7 @@ Proof standards:
 - Drive the real user path: click the controls a user clicks. Don't call planner functions, set React state, or construct blueprint strings yourself to "prove" UI behavior.
 - Capture the action and the result: `ev.step` before and after the change, plus `ev.expect` on the specific end state (heading, metric, alert text, footprint).
 - Verify the side effect, not just the screen. The product's output is the blueprint string: save the Download and/or clipboard contents and run `ev.blueprint(...)` (or `$V blueprint <file>`) — it must be `ok: true`, and entity counts must agree with what the UI claims (metric, preview label, Build list). A green status message alone is not proof.
-- No mocks are needed: there is no backend. The one external fetch is Google Fonts; offline, the page falls back to system fonts and still works (expect a console warning, not a failure).
+- No mocks are needed. The browser loads the planner and fonts locally.
 - Report a failure honestly with its evidence path. Don't loosen a journey's checks to get a PASS.
 
 ## Cleanup

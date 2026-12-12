@@ -34,7 +34,7 @@ function footprint(entities) {
 test("starts with a usable native plan and a preview of its exported entities", () => {
   render(<App />);
   expect(
-    screen.getByRole("heading", { name: "Plan the line. See the blueprint." }),
+    screen.getByRole("heading", { name: "Factorio Router", level: 1 }),
   ).toBeInTheDocument();
   expect(
     screen.getByRole("region", {
@@ -49,6 +49,49 @@ test("starts with a usable native plan and a preview of its exported entities", 
     data.blueprint.entities.some((e) => e.recipe === "electronic-circuit"),
   ).toBe(true);
   expect(screen.getByRole("button", { name: /Copy blueprint/ })).toBeEnabled();
+});
+
+test("zooming and fitting the layout leave the exported plan intact", () => {
+  render(<App />);
+  const original = showExport().value;
+  fireEvent.click(screen.getByRole("tab", { name: "Layout" }));
+  fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  expect(screen.getByText("150%")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Fit" }));
+  expect(screen.getByText("100%")).toBeInTheDocument();
+  const out = screen.getByRole("button", { name: "Zoom out" });
+  fireEvent.click(out);
+  expect(out).toBeDisabled();
+  expect(screen.getByText("50%")).toBeInTheDocument();
+  expect(showExport().value).toBe(original);
+});
+
+test("port labels follow the selected units and independent belt stack sizes", () => {
+  render(<App />);
+  const preview = () => within(screen.getByRole("img", { name: /Blueprint with/ }));
+  expect(preview().getByText("90/min")).toBeInTheDocument();
+  const units = screen.getByLabelText("Rate units");
+  fireEvent.change(units, { target: { value: "items/s" } });
+  expect(preview().getByText("1.5/s")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Space Age" }));
+  fireEvent.change(screen.getByLabelText("Input stacks"), { target: { value: "2" } });
+  fireEvent.change(units, { target: { value: "belts" } });
+  expect(preview().getByText("0.05 belts")).toBeInTheDocument();
+  expect(preview().getByText("0.07 belts")).toBeInTheDocument();
+});
+
+test("collapsing settings retains overrides and validation", () => {
+  render(<App />);
+  const supply = screen.getByText("Input supply").closest("summary");
+  const limit = screen.getByLabelText("Iron plate supply limit");
+  fireEvent.change(limit, { target: { value: "10" } });
+  fireEvent.click(supply);
+  expect(limit).not.toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent("only 10/min is available");
+  fireEvent.click(supply);
+  expect(limit).toBeVisible();
+  expect(limit).toHaveValue(10);
+  expect(limit).toHaveAttribute("aria-invalid", "true");
 });
 
 test("changing rates updates the export; infeasible supply removes it until corrected", () => {
@@ -83,7 +126,7 @@ test("compact layout reduces the exported footprint and can be switched back", (
   );
   fireEvent.click(screen.getByRole("tab", { name: "Layout", exact: true }));
   expect(
-    screen.getByText(`· ${standardSize.width} × ${standardSize.height} tiles`),
+    screen.getByText(`Footprint: ${standardSize.width} × ${standardSize.height} tiles`),
   ).toBeInTheDocument();
   fireEvent.click(control);
   const compact = decodeBlueprint(showExport().value).blueprint;
@@ -94,7 +137,7 @@ test("compact layout reduces the exported footprint and can be switched back", (
   );
   fireEvent.click(screen.getByRole("tab", { name: "Layout", exact: true }));
   expect(
-    screen.getByText(`· ${compactSize.width} × ${compactSize.height} tiles`),
+    screen.getByText(`Footprint: ${compactSize.width} × ${compactSize.height} tiles`),
   ).toBeInTheDocument();
   const recipes = (blueprint) =>
     blueprint.entities.map((entity) => entity.recipe).filter(Boolean).sort();
@@ -162,6 +205,7 @@ test("Helmod imports become editable native targets and machine counts", () => {
       factory: { name: "assembling-machine-1", count: 2 },
     },
   });
+  fireEvent.click(screen.getByRole("button", { name: "Import Helmod" }));
   fireEvent.change(screen.getByLabelText("Helmod export"), {
     target: { value: encoded },
   });
@@ -275,6 +319,7 @@ test("Helmod import keeps Space Age settings and converts canonical rates to the
   fireEvent.change(screen.getByLabelText("Input stacks"), { target: { value: "2" } });
   fireEvent.change(screen.getByLabelText("Output stacks"), { target: { value: "3" } });
   fireEvent.change(screen.getByLabelText("Rate units"), { target: { value: "items/s" } });
+  fireEvent.click(screen.getByRole("button", { name: "Import Helmod" }));
   fireEvent.change(screen.getByLabelText("Helmod export"), { target: { value: HelmodFactory.encodeHelmod({
     type: "recipe", name: "copper-cable", factory: { name: "assembling-machine-3", count: 2 },
   }) } });
@@ -337,6 +382,7 @@ test("importing a Helmod electromagnetic plant enables Space Age", () => {
     name: "electronic-circuit",
     factory: { name: "electromagnetic-plant", count: 2 },
   });
+  fireEvent.click(screen.getByRole("button", { name: "Import Helmod" }));
   fireEvent.change(screen.getByLabelText("Helmod export"), { target: { value: encoded } });
   fireEvent.click(screen.getByRole("button", { name: "Import machine counts" }));
 
@@ -458,6 +504,9 @@ test("processing units show piped sulfuric acid, pipe legend, and export valid p
     target: { value: "belts" },
   });
   expect(screen.getByText(/Needs 1.25 fluid\/s/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Layout" }));
+  expect(screen.getByText("1.25/s")).toBeInTheDocument();
+  expect(showExport().value).toBeTruthy();
   expect(screen.getByText(/Needs 10 fluid\/s/)).toBeInTheDocument();
 
   // Enforces fluid supply limit and recovers when cleared.

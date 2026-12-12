@@ -80,7 +80,7 @@ def open_page(p, url, out):
     page.on("console", lambda m: m.type in ("error", "warning") and log.append(f"[{m.type}] {m.text}"))
     page.on("pageerror", lambda e: (page_errors.append(str(e)), log.append(f"[pageerror] {e}")))
     page.goto(url)
-    page.get_by_role("heading", name="Plan the line. See the blueprint.").wait_for()
+    page.get_by_role("heading", name="Factorio Router", level=1).wait_for()
     return browser, page, log, page_errors
 
 
