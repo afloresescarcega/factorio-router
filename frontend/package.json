@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/titillium-web": "^5.3.1",
     "ajv": "^6.15.0",
     "pako": "^2.1.0",
     "react": "^18.3.1",

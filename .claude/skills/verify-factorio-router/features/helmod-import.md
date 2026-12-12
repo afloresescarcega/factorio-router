@@ -11,7 +11,7 @@ A user with a Helmod production-line export can paste it to load its targets, in
 
 ## How to get to it (user POV)
 
-- Collapsible `Already have a Helmod export?` panel at the bottom left: `Helmod export` textarea and `Import machine counts` button.
+- Collapsible `Import Helmod` panel in the header: `Helmod export` textarea and `Import machine counts` button.
 - `Reset example` button at top right; `Undo` text button next to the status line after an import or reset.
 
 ## Driving it with fr-verify
@@ -20,7 +20,7 @@ Preconditions:
 
 - Default line. The repo's sample export is `frontend/examples/legacy-helmod.txt` (an electronic-circuit line).
 
-- **Import.** Click `get_by_text("Already have a Helmod export?")`, fill `get_by_role("textbox", name="Helmod export")` with the file contents, and click `Import machine counts`. Status starts with `Helmod line imported. Its targets, inputs, and machine counts are now editable below.`; heading `Electronic circuit`; `ev.step("imported")`.
+- **Import.** Click `get_by_role("button", name="Import Helmod")`, fill `get_by_role("textbox", name="Helmod export")` with the file contents, and click `Import machine counts`. Status starts with `Helmod line imported. Its targets, inputs, and machine counts are now editable below.`; heading `Electronic circuit`; `ev.step("imported")`.
 - **Undo.** Click `Undo`; status `Previous line restored.`
 - **Error.** Fill the textarea with `garbage` and submit; `get_by_role("alert")` reads `Invalid Helmod export. Paste the complete production-line export string.`
 - **Reset.** Change any setting, click `Reset example`; status `Example line restored.` and the baseline metrics return.

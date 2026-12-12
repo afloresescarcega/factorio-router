@@ -4,7 +4,7 @@ Once the line meets its constraints, the user inspects the generated layout, rev
 
 ## Sub-features
 
-- `export-preview` shows an SVG preview labeled `Blueprint with N entities`, with `Zoom in`, `Fit`, and `Zoom out`.
+- `export-preview` shows an SVG preview labeled `Blueprint with N entities`, with `Zoom in`, `Fit`, `Zoom out`, and `Expand layout`. Drag to pan while zoomed in. Escape closes the expanded layout.
 - `export-build-list` lists each entity with its count.
 - `export-string` shows the encoded string in a read-only textarea.
 - `export-download` saves `factorio-router-blueprint.txt` containing the string plus a newline.
@@ -14,7 +14,7 @@ Once the line meets its constraints, the user inspects the generated layout, rev
 ## How to get to it (user POV)
 
 - Results panel tabs `Layout`, `Build list`, and `Blueprint string` (also reachable with ArrowLeft/ArrowRight on a focused tab).
-- `Download` and `Copy blueprint` buttons at the bottom of the results panel.
+- `Download` and `Copy blueprint` buttons beside the recipe heading.
 
 ## Driving it with fr-verify
 

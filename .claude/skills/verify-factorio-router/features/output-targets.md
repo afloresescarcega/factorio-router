@@ -14,7 +14,7 @@ The user chooses which items to produce and at what rate, optionally several at 
 
 ## How to get to it (user POV)
 
-- Panel `01 Output targets` on the left: recipe dropdown, rate box, remove (×) button, `+ Add output`, the `Rate units` dropdown, and the `Build intermediate products` checkbox.
+- Panel `Output targets` on the left: recipe dropdown, rate box, remove (×) button, `+ Add output`, the `Rate units` dropdown, and the `Build intermediate products` checkbox.
 
 ## Driving it with fr-verify
 

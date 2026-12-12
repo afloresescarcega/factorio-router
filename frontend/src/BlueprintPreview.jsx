@@ -1,328 +1,556 @@
-import React, { memo, useState } from "react";
-import { entitySize } from "./layout.js";
+import React, { memo, useLayoutEffect, useRef, useState } from "react";
+import { EAST, NORTH, SOUTH, WEST, entitySize } from "./layout.js";
 import { MACHINES } from "./recipeCatalog.js";
+import { fluidRateScale, rateScale } from "./transport.js";
 import { formatRate, title } from "./planner.js";
+import { beltColor, Icon, ItemGlyph } from "./Icons.jsx";
 
 const COLORS = {
-  machine: "#6ba0a0",
-  belt: "#e0b348",
-  inserter: "#4f9fd6",
-  pipe: "#56c9c2",
-  pole: "#c98ad6",
+  machine: "#67abcf",
+  "chemical-plant": "#e28c65",
+  "electromagnetic-plant": "#eab258",
+  inserter: "#7ca9fa",
+  "stack-inserter": "#cae6c1",
+  pipe: "#6ddad4",
+  pole: "#e18956",
 };
-const WIRE = "#c8763a";
-const GRID = "#372f27";
-function entityColor(name, { machine, pole, inserter, pipe }) {
-  if (machine) {
-    if (name === "electromagnetic-plant") return "#d8a143";
-    if (name === "chemical-plant") return "#d4846a";
-    return COLORS.machine;
-  }
-  if (pole) return COLORS.pole;
-  if (pipe) return COLORS.pipe;
-  if (inserter) return name === "stack-inserter" ? "#c9ded3" : COLORS.inserter;
-  return name.startsWith("turbo-") ? "#6ebd77" : COLORS.belt;
-}
-function entityOpacity({ machine, pole, pipe }) {
-  if (machine) return 0.85;
-  if (pole) return 0.9;
-  if (pipe) return 0.55;
-  return 0.45;
-}
-function annotationColor(annotation) {
-  if (annotation.fluid) return COLORS.pipe;
-  return annotation.kind === "input" ? "#7fcf83" : "#f9b44b";
-}
+
 function machineLabel(name) {
   if (name === "electromagnetic-plant") return "EM";
   if (name === "electric-furnace") return "EF";
   if (name === "chemical-plant") return "CP";
   return `A${name.at(-1)}`;
 }
-const Entity = memo(function Entity({ entity }) {
-  const [w, h] = entitySize(entity);
-  const { x, y } = entity.position;
-  const machine = Object.hasOwn(MACHINES, entity.name);
-  const pole = entity.name === "medium-electric-pole";
-  const pipe = entity.name === "pipe" || entity.name === "pipe-to-ground";
-  const inserter = entity.name.includes("inserter");
-  const underground = entity.name.includes("underground");
-  const color = entityColor(entity.name, { machine, pole, inserter, pipe });
-  const fillOpacity = entityOpacity({ machine, pole, pipe });
+
+// Local coordinates point up. Shared symbols keep long transport runs cheap
+// to redraw and retain the direction and scale of each exported tile.
+function TileSymbols() {
   return (
-    <g>
+    <defs>
+      <pattern id="tile-grid" width="5" height="5" patternUnits="userSpaceOnUse">
+        <path
+          d="M0 0H5V5H0ZM1 0V5M2 0V5M3 0V5M4 0V5M0 1H5M0 2H5M0 3H5M0 4H5"
+          fill="none"
+          stroke="#838b88"
+          strokeOpacity=".13"
+          strokeWidth=".05"
+        />
+        <path d="M0 5V0H5" fill="none" stroke="#b0beb6" strokeOpacity=".16" strokeWidth=".09" />
+        <path
+          d="M0 .2V0H.2M4.8 0H5V.2M0 4.8V5H.2M4.8 5H5V4.8"
+          fill="none"
+          stroke="#b0beb6"
+          strokeOpacity=".35"
+          strokeWidth=".08"
+        />
+      </pattern>
+      <g id="track">
+        <path d="M-.49-.51H.49V.51H-.49Z" fill="#101315" />
+        <path d="M-.41-.5V.5M.41-.5V.5" stroke="#a09780" strokeWidth=".09" />
+        <path d="M-.34-.47H.34V.47H-.34Z" fill="#544d3c" />
+        <path d="M-.35-.37H.35M-.35.35H.35" stroke="#26251e" strokeWidth=".08" />
+        <path d="m-.27.17.27-.3.27.3" stroke="currentColor" fill="none" strokeWidth=".16" />
+      </g>
+      <g id="splitter">
+        <use href="#track" x="-.5" />
+        <use href="#track" x=".5" />
+        <rect
+          x="-.93"
+          y="-.36"
+          width="1.86"
+          height=".72"
+          fill="url(#steel)"
+          stroke="#121412"
+          strokeWidth=".09"
+        />
+        <path d="M-.7 0H.7" stroke="#1a1a15" strokeWidth=".35" />
+        <path d="M-.7 0H.7" stroke="currentColor" strokeWidth=".27" strokeDasharray=".2 .1" />
+      </g>
+      <g id="tunnel">
+        <use href="#track" />
+        <path d="M-.39.15v-.47h.78v.47" fill="#1a1713" stroke="currentColor" strokeWidth=".18" />
+        <path d="M-.27-.33h.54" stroke="#372d1e" strokeWidth=".13" strokeDasharray=".1 .12" />
+      </g>
+      <g id="pipe">
+        <rect
+          x="-.44"
+          y="-.44"
+          width=".88"
+          height=".88"
+          fill="#285251"
+          stroke={COLORS.pipe}
+          strokeWidth=".07"
+        />
+        <circle r=".27" fill="#122222" stroke="#c2f4ec" strokeWidth=".08" />
+      </g>
+      <g id="pipe-to-ground">
+        <use href="#pipe" />
+        <path d="M0-.42V.15M-.4.24H.4" fill="none" stroke={COLORS.pipe} strokeWidth=".24" />
+      </g>
+      <g id="pole">
+        <rect x="-.36" y="-.36" width=".72" height=".72" fill="#623a29" stroke="#eaa573" strokeWidth=".1" />
+        <circle r=".18" fill="#ffe0a2" />
+      </g>
+      <g id="arm">
+        <circle r=".39" fill="#283346" stroke="currentColor" strokeWidth=".1" />
+        <path d="M0 .4V-.42M-.25-.12 0-.42.25-.12" stroke="currentColor" strokeWidth=".18" fill="none" />
+      </g>
+    </defs>
+  );
+}
+
+function Machine({ entity }) {
+  const [size] = entitySize(entity);
+  return (
+    <g transform={`scale(${size / 40})`} color={COLORS[entity.name] || COLORS.machine}>
+      <rect x="-19" y="-19" width="38" height="38" fill="#161c20" stroke="#080a0a" strokeWidth="2" />
+      <rect x="-17" y="-17" width="34" height="34" fill="currentColor" />
+      <rect x="-17" y="-17" width="34" height="34" fill="url(#glint)" />
+      <path d="M-18-11h7v-7m29 7h-7v-7m-29 29h7v7m29-7h-7v7" stroke="#31373a" strokeWidth="3" fill="none" />
+      <rect x="-12" y="-12" width="24" height="24" fill="#14202a" stroke="#273238" strokeWidth="2" />
+      <ItemGlyph name={entity.recipe || entity.name} x="-12" y="-12" width="24" height="24" />
+      <rect x="-8" y="9" width="16" height="10" fill="#121818" />
+      <text textAnchor="middle" y="17" fontSize="9" fontWeight="700" fill="#f9ecd3">
+        {machineLabel(entity.name)}
+      </text>
+    </g>
+  );
+}
+
+function tileName(entity) {
+  const { name } = entity;
+  if (name === "medium-electric-pole") return "pole";
+  if (name === "pipe" || name === "pipe-to-ground") return name;
+  if (name.includes("inserter")) return "arm";
+  if (name.endsWith("splitter")) return "splitter";
+  if (name.includes("underground")) return "tunnel";
+  return "track";
+}
+
+function Transport({ entity }) {
+  const tile = tileName(entity);
+  // Inserters point toward pickup in the blueprint. The symbol shows flow.
+  const reverse = tile === "arm" || (tile === "tunnel" && entity.type === "output");
+  const angle = (entity.direction || 0) * 22.5 + (reverse ? 180 : 0);
+  const color = tile === "arm" ? COLORS[entity.name] || COLORS.inserter : beltColor(entity.name);
+  return <use href={`#${tile}`} transform={`rotate(${angle})`} color={color} />;
+}
+
+function Entity({ entity }) {
+  const { x, y } = entity.position;
+  return (
+    <g className="entity" transform={`translate(${x} ${y})`}>
       <title>
         {title(entity.name)}
         {entity.recipe ? ` · ${title(entity.recipe)}` : ""} · {x}, {y}
         {entity.type ? ` · ${entity.type}` : ""}
         {entity.override_stack_size ? ` · ${entity.override_stack_size} items per batch` : ""}
       </title>
-      <rect
-        x={x - w / 2 + 0.06}
-        y={y - h / 2 + 0.06}
-        width={w - 0.12}
-        height={h - 0.12}
-        rx={machine ? 0.18 : 0.08}
-        fill={color}
-        fillOpacity={fillOpacity}
-        stroke={color}
-        strokeWidth=".045"
-      />
-      {machine && (
-        <>
-          <rect
-            x={x - 0.8}
-            y={y - 0.8}
-            width="1.6"
-            height="1.6"
-            rx=".12"
-            fill="#181310"
-            fillOpacity=".7"
+      {Object.hasOwn(MACHINES, entity.name) ? <Machine entity={entity} /> : <Transport entity={entity} />}
+    </g>
+  );
+}
+
+// Draw below the surface entities so a belt crossing the tunnel stays visible.
+// Pipe directions face the surface connection, opposite the buried run.
+const directions = { [NORTH]: [0, -1], [EAST]: [1, 0], [SOUTH]: [0, 1], [WEST]: [-1, 0] };
+function UndergroundLinks({ entities }) {
+  const ends = new Map();
+  const links = [];
+  for (const {
+    name,
+    direction,
+    type,
+    position: { x, y },
+  } of entities) {
+    if (type === "output" || name === "pipe-to-ground") {
+      ends.set(`${name}:${x},${y}`, direction);
+    }
+  }
+  for (const {
+    name,
+    direction,
+    type,
+    position: { x, y },
+  } of entities) {
+    const pipe = name === "pipe-to-ground";
+    if (pipe ? direction !== WEST && direction !== NORTH : type !== "input") continue;
+    const travel = pipe ? (direction + 8) % 16 : direction;
+    const [dx, dy] = directions[travel];
+    // Eleven tiles is the longest possible endpoint distance (turbo belt).
+    for (let distance = 1; distance <= 11; distance++) {
+      const x2 = x + dx * distance;
+      const y2 = y + dy * distance;
+      if (ends.get(`${name}:${x2},${y2}`) !== travel) continue;
+      links.push(
+        <line
+          key={`${x},${y}`}
+          x1={x}
+          y1={y}
+          x2={x2}
+          y2={y2}
+          stroke={pipe ? COLORS.pipe : beltColor(name)}
+        />,
+      );
+      break;
+    }
+  }
+  return (
+    <g strokeWidth=".18" strokeDasharray=".36 .24" opacity=".72">
+      {links}
+    </g>
+  );
+}
+
+const Factory = memo(function Factory({ blueprint }) {
+  const positions = new Map(blueprint.entities.map((e) => [e.entity_number, e.position]));
+  return (
+    <>
+      <UndergroundLinks entities={blueprint.entities} />
+      {blueprint.wires.map(([a, , b]) => {
+        const start = positions.get(a);
+        const end = positions.get(b);
+        return (
+          <line
+            key={`${a}-${b}`}
+            x1={start.x}
+            y1={start.y}
+            x2={end.x}
+            y2={end.y}
+            stroke={COLORS.pole}
+            strokeOpacity=".8"
+            strokeWidth=".085"
           />
+        );
+      })}
+      {blueprint.entities.map((entity) => (
+        <Entity key={entity.entity_number} entity={entity} />
+      ))}
+    </>
+  );
+});
+
+function portName(port) {
+  return title(port.item) + (port.fluid ? " (pipe)" : "") + (port.section ? ` #${port.section}` : "");
+}
+
+function portWidth(port) {
+  return Math.max(121, portName(port).length * 7 + 49);
+}
+
+function portRate(port, { rateUnit, belt, inputStackSize, outputStackSize }) {
+  const stack = port.kind === "input" ? inputStackSize : outputStackSize;
+  const scale = port.fluid ? fluidRateScale(rateUnit) : rateScale(rateUnit, belt, stack);
+  const rate = formatRate(port.rate / scale);
+  if (rateUnit === "belts" && !port.fluid) return `${rate} belts`;
+  return `${rate}/${rateUnit === "items/min" ? "min" : "s"}`;
+}
+
+function Port({ port, rate, scale, compact, width, shift }) {
+  const input = port.kind === "input";
+  const name = portName(port);
+  const accent = port.fluid ? COLORS.pipe : input ? "#f5b648" : "#8bda83";
+  const leader = 34;
+  const offset = input ? -width - leader : leader;
+  return (
+    <g transform={`translate(${port.x + 0.5} ${port.y + 0.5})`}>
+      <title>
+        {port.kind}: {name} · {rate}
+      </title>
+      {compact ? (
+        <g transform={`scale(${scale})`}>
           <text
-            x={x}
-            y={y + 0.15}
-            textAnchor="middle"
-            fontSize=".44"
-            fill="#ffe6c0"
+            x="0"
+            y="-10"
+            textAnchor={input ? "start" : "end"}
+            fontSize="14"
+            fontWeight="600"
+            stroke="#15191b"
+            strokeWidth="4"
+            paintOrder="stroke"
+            fill={accent}
           >
-            {machineLabel(entity.name)}
+            {name}
           </text>
-        </>
-      )}
-      {pole && <circle cx={x} cy={y} r=".15" fill="#1a1512" />}
-      {pipe && (
-        entity.name === "pipe-to-ground" ? (
-          <g transform={`translate(${x} ${y}) rotate(${(entity.direction || 0) * 22.5})`}>
-            <path d="M0 -.36 V.12" stroke="#d8f7f5" strokeWidth=".16" strokeLinecap="round" />
-            <path d="M-.28 .28 H.28" stroke="#ffe6c0" strokeWidth=".16" />
+        </g>
+      ) : (
+        <g transform={`scale(${scale})`}>
+          <path
+            d={input ? `M-34 ${shift} L-14 0` : `M8 0 L28 ${shift}`}
+            fill="none"
+            stroke={accent}
+            strokeWidth="1.5"
+          />
+          <g transform={`translate(${offset} ${shift - 20})`}>
+            <rect width={width} height="40" fill="#202324" stroke="#535455" />
+            <ItemGlyph name={port.item} x="5" y="6" width="28" height="28" />
+            <text x="39" y="16" fontSize="14" fontWeight="600" fill="#f3f0e8">
+              {name}
+            </text>
+            <text x="39" y="32" fontSize="13" fill={accent} fontWeight="600">
+              {rate}
+            </text>
           </g>
-        ) : (
-          <circle cx={x} cy={y} r=".18" fill="#1a1512" stroke="#d8f7f5" strokeWidth=".08" />
-        )
-      )}
-      {!machine && !pole && !pipe && (
-        <g
-          transform={`translate(${x} ${y}) rotate(${((entity.direction || 0) + (inserter ? 8 : 0)) * 22.5})`}
-        >
-          {inserter ? (
-            <path
-              d="M0 .33 V-.34 M-.13 -.16 L0 -.34 L.13 -.16"
-              fill="none"
-              stroke={color}
-              strokeWidth=".13"
-            />
-          ) : (
-            <path
-              d="M-.2 .13 L0 -.13 L.2 .13"
-              fill="none"
-              stroke="#ffe6c0"
-              strokeWidth=".09"
-            />
-          )}
-          {underground && (
-            <path
-              d={entity.type === "input" ? "M-.3 -.33 H.3" : "M-.3 .33 H.3"}
-              stroke="#ffd98a"
-              strokeWidth=".15"
-            />
-          )}
+          <path
+            d="M-6 0H6m-5-5 5 5-5 5"
+            transform={`translate(${input ? -14 : leader - 8} ${input ? 0 : shift})`}
+            fill="none"
+            stroke={accent}
+            strokeWidth="2"
+          />
         </g>
       )}
     </g>
   );
-});
+}
 
-function BlueprintPreview({ layout }) {
-  const [zoom, setZoom] = useState(1);
-  const {
-    bounds,
-    blueprint,
-    annotations,
-    footprint,
-    sections = 1,
-    sectionBounds = [],
-  } = layout;
-  const hasStackOutputs = blueprint.blueprint.entities.some((entity) => entity.name === "stack-inserter");
-  const hasElectromagneticPlant = blueprint.blueprint.entities.some((entity) => entity.name === "electromagnetic-plant");
-  const hasChemicalPlant = blueprint.blueprint.entities.some((entity) => entity.name === "chemical-plant");
-  const hasPipes = blueprint.blueprint.entities.some(
-    (entity) => entity.name === "pipe" || entity.name === "pipe-to-ground",
+// Pack each side in flow order. Leave enough room for the remaining labels
+// below each port, and lead displaced labels back to their actual belt or pipe.
+function PortColumn({ ports, transport, compact, scale, top, height }) {
+  if (!ports.length) return null;
+  const ordered = ports.toSorted((a, b) => a.y - b.y);
+  const width = Math.max(...ports.map(portWidth));
+  const size = Math.min(scale, height / (ordered.length * 46));
+  let lower = top + size * 23;
+  const upper = top + height - size * 23;
+  return ordered.map((port, index) => {
+    const y = port.y + 0.5;
+    const last = upper - (ordered.length - index - 1) * size * 46;
+    const position = Math.max(lower, Math.min(y, last));
+    lower = position + size * 46;
+    const next = ordered[index + 1];
+    const gap = next ? next.y - port.y : Infinity;
+    return (
+      <Port
+        key={`${port.item}-${port.x}-${port.y}`}
+        port={port}
+        rate={portRate(port, transport)}
+        width={width}
+        scale={compact ? Math.min(scale, gap / 28) : size}
+        compact={compact}
+        shift={(position - y) / size}
+      />
+    );
+  });
+}
+
+function SectionMarkers({ layout }) {
+  const { bounds, sectionBounds } = layout;
+  const center = (bounds.left + bounds.right + 1) / 2;
+  return sectionBounds.map((band, index) => {
+    const next = sectionBounds[index + 1];
+    const y = next && (band.bottom + next.top) / 2;
+    return (
+      <g key={band.section}>
+        <text x={center} y={band.top - 0.7} textAnchor="middle" fill="#c3c0b6" fontSize="1.2">
+          Section {band.section}
+        </text>
+        {next && (
+          <line
+            x1={bounds.left}
+            x2={bounds.right}
+            y1={y}
+            y2={y}
+            stroke="#99958e"
+            strokeDasharray=".6 .6"
+            strokeWidth=".1"
+          />
+        )}
+      </g>
+    );
+  });
+}
+
+function Drawing({ layout, transport, width, height, zoom }) {
+  const { bounds, footprint, sections, blueprint } = layout;
+  const ports = layout.annotations.filter((a) => a.kind !== "machine");
+  // Small screens put text above the entrances instead of reserving side columns.
+  const compact = width < 640;
+  const margin = Math.max(...ports.map(portWidth)) + 43;
+  const gutter = compact ? 18 : Math.min(width * 0.26, margin);
+  const pitch = Math.min(
+    Math.max(1, width - 2 * gutter) / footprint.width,
+    Math.max(1, height - 60) / footprint.height,
   );
-  const beltColor = blueprint.blueprint.entities.some((entity) => entity.name === "turbo-transport-belt") ? "#6ebd77" : COLORS.belt;
-  const width = bounds.right - bounds.left + 1,
-    height = bounds.bottom - bounds.top + 1;
-  const entityByNumber = new Map(
-    blueprint.blueprint.entities.map((entity) => [
-      entity.entity_number,
-      entity,
-    ]),
-  );
+  const labelScale = (compact ? 1 : gutter / margin) / pitch;
+  const w = width / pitch;
+  const h = height / pitch;
+  const x = (bounds.left + bounds.right + 1 - w) / 2;
+  const y = (bounds.top + bounds.bottom + 1 - h) / 2;
   return (
-    <>
+    <svg
+      role="img"
+      aria-label={`Blueprint with ${blueprint.blueprint.entities.length} entities`}
+      viewBox={`${x} ${y} ${w} ${h}`}
+      style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}
+    >
+      <TileSymbols />
+      <rect x={x} y={y} width={w} height={h} fill="url(#tile-grid)" />
+      {sections > 1 && <SectionMarkers layout={layout} />}
+      <Factory blueprint={blueprint.blueprint} />
+      {["input", "output"].map((kind) => (
+        <PortColumn
+          key={kind}
+          ports={ports.filter((a) => a.kind === kind)}
+          transport={transport}
+          top={y}
+          height={h}
+          scale={labelScale}
+          compact={compact}
+        />
+      ))}
+    </svg>
+  );
+}
+
+function Legend({ materials }) {
+  const has = (name) => materials.some((item) => item.name === name);
+  const belt = materials.find((item) => item.name.endsWith("transport-belt"));
+  const entries = [
+    [COLORS.machine, "Machines"],
+    [has("chemical-plant") && COLORS["chemical-plant"], "Chemical plant"],
+    [has("electromagnetic-plant") && COLORS["electromagnetic-plant"], "Electromagnetic plant"],
+    [belt && beltColor(belt.name), "Belts & crossings"],
+    [has("pipe") && COLORS.pipe, "Pipes"],
+    [COLORS.inserter, "Inserters"],
+    [has("stack-inserter") && COLORS["stack-inserter"], "Stack outputs"],
+    [COLORS.pole, "Power"],
+  ];
+  return (
+    <div className="legend">
+      {entries.map(
+        ([color, label]) =>
+          color && (
+            <span key={label}>
+              <i style={{ background: color }} />
+              {label}
+            </span>
+          ),
+      )}
+    </div>
+  );
+}
+
+function Viewport({ layout, transport, expanded, onExpand, expandButton }) {
+  const scroll = useRef(null);
+  const drag = useRef(null);
+  const center = useRef(null);
+  const [zoom, setZoom] = useState(1);
+  const [{ width, height }, setSize] = useState({ width: 900, height: 480 });
+  useLayoutEffect(() => {
+    const element = scroll.current;
+    if (!globalThis.ResizeObserver) return;
+    const observer = new ResizeObserver(([{ contentRect }]) => {
+      if (contentRect.width && contentRect.height) setSize(contentRect);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(() => {
+    const element = scroll.current;
+    if (!center.current) return;
+    element.scrollLeft = center.current.x - element.clientWidth / 2;
+    element.scrollTop = center.current.y - element.clientHeight / 2;
+  }, [zoom]);
+
+  function changeZoom(next) {
+    const element = scroll.current;
+    const ratio = Math.max(1, next) / Math.max(1, zoom);
+    center.current = {
+      x: (element.scrollLeft + element.clientWidth / 2) * ratio,
+      y: (element.scrollTop + element.clientHeight / 2) * ratio,
+    };
+    setZoom(next);
+  }
+  function startPan(event) {
+    if (event.button !== 0 || zoom <= 1 || event.pointerType === "touch") return;
+    const element = event.currentTarget;
+    element.setPointerCapture(event.pointerId);
+    drag.current = { x: event.clientX + element.scrollLeft, y: event.clientY + element.scrollTop };
+  }
+  function pan(event) {
+    if (!drag.current) return;
+    event.currentTarget.scrollLeft = drag.current.x - event.clientX;
+    event.currentTarget.scrollTop = drag.current.y - event.clientY;
+  }
+
+  return (
+    <div className="viewer">
+      <section
+        ref={scroll}
+        className={`preview-scroll ${zoom > 1 ? "pannable" : ""}`}
+        tabIndex={0} // NOSONAR: scrollable region needs keyboard focus to pan in Safari (WCAG 2.1.1)
+        aria-label="Blueprint preview, scroll to pan when zoomed"
+        onPointerDown={startPan}
+        onPointerMove={pan}
+        onLostPointerCapture={() => {
+          drag.current = null;
+        }}
+      >
+        <Drawing layout={layout} transport={transport} width={width} height={height} zoom={zoom} />
+      </section>
       <div className="preview-toolbar">
-        <span>
-          Entity view{" "}
-          <span className="muted">
-            {sections > 1
-              ? `· ${sections} parallel sections · ${footprint.width} × ${footprint.height} tiles`
-              : `· ${footprint.width} × ${footprint.height} tiles`}
-          </span>
-        </span>
+        <Legend materials={layout.materials} />
         <div className="zoom-controls">
           <button
-            type="button"
-            onClick={() => setZoom((z) => Math.max(0.5, z - 0.5))}
-            disabled={zoom <= 0.5}
             aria-label="Zoom out"
+            title="Zoom out"
+            disabled={zoom <= 0.5}
+            onClick={() => changeZoom(zoom - 0.5)}
           >
-            −
+            <Icon name="minus" size={16} />
           </button>
-          <button type="button" onClick={() => setZoom(1)}>
-            Fit
+          <span>{zoom * 100}%</span>
+          <button
+            aria-label="Zoom in"
+            title="Zoom in"
+            disabled={zoom >= 10}
+            onClick={() => changeZoom(zoom + 0.5)}
+          >
+            <Icon name="plus" size={16} />
+          </button>
+          <button aria-label="Fit" title="Fit to view" onClick={() => changeZoom(1)}>
+            <Icon name="fit" />
           </button>
           <button
-            type="button"
-            onClick={() => setZoom((z) => Math.min(5, z + 0.5))}
-            disabled={zoom >= 5}
-            aria-label="Zoom in"
+            ref={expandButton}
+            aria-label={expanded ? "Close expanded layout" : "Expand layout"}
+            title={expanded ? "Close expanded layout (Esc)" : "Expand layout"}
+            onClick={onExpand}
           >
-            +
+            <Icon name={expanded ? "collapse" : "expand"} />
           </button>
         </div>
       </div>
-      <section
-        className="preview-scroll"
-        tabIndex={0} // NOSONAR: scrollable region needs keyboard focus to pan in Safari (WCAG 2.1.1)
-        aria-label="Blueprint preview, scroll to pan when zoomed"
-      >
-        <svg
-          role="img"
-          aria-label={`Blueprint with ${blueprint.blueprint.entities.length} entities`}
-          viewBox={`${bounds.left} ${bounds.top} ${width} ${height}`}
-          style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}
-        >
-          <defs>
-            <pattern
-              id="tile-grid"
-              x="0"
-              y="0"
-              width="1"
-              height="1"
-              patternUnits="userSpaceOnUse"
-            >
-              <path
-                d="M1 0H0V1"
-                fill="none"
-                stroke={GRID}
-                strokeWidth=".045"
-              />
-            </pattern>
-          </defs>
-          <rect
-            x={bounds.left}
-            y={bounds.top}
-            width={width}
-            height={height}
-            fill="url(#tile-grid)"
-          />
-          {blueprint.blueprint.wires.map(([a, , b]) => (
-            <line
-              key={`${a}-${b}`}
-              x1={entityByNumber.get(a).position.x}
-              y1={entityByNumber.get(a).position.y}
-              x2={entityByNumber.get(b).position.x}
-              y2={entityByNumber.get(b).position.y}
-              stroke={WIRE}
-              strokeWidth=".07"
-              opacity=".7"
-            />
-          ))}
-          {sections > 1 &&
-            sectionBounds.map((band, index) => {
-              const next = sectionBounds[index + 1];
-              const dividerY = next ? (band.bottom + next.top) / 2 : null;
-              return (
-                <g key={`section-${band.section}`}>
-                  <text
-                    x={bounds.left + width / 2}
-                    y={band.top - 0.7}
-                    textAnchor="middle"
-                    fill="#bdb5ab"
-                    fontSize=".85"
-                    opacity=".85"
-                  >
-                    Section {band.section}
-                  </text>
-                  {dividerY !== null && (
-                    <line
-                      x1={bounds.left + 0.5}
-                      y1={dividerY}
-                      x2={bounds.right + 0.5}
-                      y2={dividerY}
-                      stroke="#6f6b69"
-                      strokeDasharray="0.6 0.6"
-                      strokeWidth=".12"
-                      opacity=".6"
-                    />
-                  )}
-                </g>
-              );
-            })}
-          {blueprint.blueprint.entities.map((entity) => (
-            <Entity key={entity.entity_number} entity={entity} />
-          ))}
-          {annotations
-            .filter((a) => a.kind !== "machine")
-            .map((a) => {
-              const stroke = annotationColor(a);
-              return (
-                <g key={`${a.kind}-${a.item}-${a.x}-${a.y}`}>
-                  <circle
-                    cx={a.x + 0.5}
-                    cy={a.y + 0.5}
-                    r=".48"
-                    fill="none"
-                    stroke={stroke}
-                    strokeWidth=".16"
-                  />
-                  <title>
-                    {a.kind}
-                    {a.section ? ` (section ${a.section})` : ""}: {title(a.item)}
-                    {a.fluid ? " (pipe)" : ""} · {formatRate(a.rate)}/min
-                  </title>
-                  <text
-                    x={a.x + 0.5}
-                    y={a.y - 0.45}
-                    textAnchor={a.kind === "input" ? "start" : "end"}
-                    fill={stroke}
-                    fontSize=".8"
-                  >
-                    {title(a.item)}
-                    {a.fluid ? " (pipe)" : ""}
-                    {a.section ? ` #${a.section}` : ""}
-                  </text>
-                </g>
-              );
-            })}
-        </svg>
-      </section>
-      <div className="legend">
-        <span><i style={{ background: COLORS.machine }} />Machines</span>
-        {hasChemicalPlant && <span><i style={{ background: "#d4846a" }} />Chemical plant</span>}
-        {hasElectromagneticPlant && <span><i style={{ background: "#d8a143" }} />Electromagnetic plant</span>}
-        <span><i style={{ background: beltColor }} />Belts & crossings</span>
-        {hasPipes && <span><i style={{ background: COLORS.pipe }} />Pipes</span>}
-        <span><i style={{ background: COLORS.inserter }} />Inserters</span>
-        {hasStackOutputs && <span><i style={{ background: "#c9ded3" }} />Stack outputs</span>}
-        <span><i style={{ background: COLORS.pole }} />Power</span>
-      </div>
-      <p className="preview-note">
-        {sections > 1
-          ? `Each of the ${sections} parallel sections takes inputs on the left and outputs on the right, wired into one power grid. Hover an entity for details; zoom and scroll to inspect. The preview and export use the same entities.`
-          : "Inputs enter on the left. Outputs leave on the right. Hover an entity for details; zoom and scroll to inspect. The preview and export use the same entities."}
-      </p>
-    </>
+    </div>
+  );
+}
+
+function BlueprintPreview({ layout, transport }) {
+  const dialog = useRef(null);
+  const expandButton = useRef(null);
+  const [expanded, setExpanded] = useState(false);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (expanded) {
+      dialog.current.showModal();
+      restoreFocus.current = true;
+    } else if (restoreFocus.current) {
+      expandButton.current.focus({ preventScroll: true });
+    }
+  }, [expanded]);
+  return expanded ? (
+    <dialog ref={dialog} aria-label="Expanded layout" onClose={() => setExpanded(false)}>
+      <Viewport layout={layout} transport={transport} expanded onExpand={() => dialog.current.close()} />
+    </dialog>
+  ) : (
+    <Viewport
+      layout={layout}
+      transport={transport}
+      expandButton={expandButton}
+      onExpand={() => setExpanded(true)}
+    />
   );
 }
 
