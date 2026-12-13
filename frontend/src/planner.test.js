@@ -135,7 +135,24 @@ test("output order does not affect shared producers when auto-expansion is disab
   expect(rate(a.inputs, "copper-plate")).toBe(120);
 });
 
-test("blocks export for supply and machine constraints, and auto-batches saturated belt lanes", () => {
+test("only busy materials get extra belts, even when supply, intermediates and outputs share steps", () => {
+  const result = plan({
+    outputs: [{ recipe: "electronic-circuit", rate: 600 }, { recipe: "copper-cable", rate: 200 }],
+  });
+  expect(result.issues).toEqual([]);
+  expect(result.sections).toBe(1);
+  const traffic = Object.fromEntries(result.transport.map((t) => [t.name, t]));
+  expect(traffic["iron-plate"].beltRates).toEqual([600]);
+  expect(traffic["copper-plate"].beltRates).toHaveLength(2);
+  expect(traffic["copper-cable"].beltRates).toHaveLength(3);
+  expect(traffic["electronic-circuit"].beltRates).toEqual([600]);
+  for (const entry of result.transport) {
+    expect(entry.beltRates.reduce((a, b) => a + b)).toBeCloseTo(entry.rate);
+    expect(Math.max(...entry.beltRates)).toBeLessThanOrEqual(900);
+  }
+});
+
+test("blocks export for supply and machine constraints, and uses all of a full yellow cable belt", () => {
   for (const patch of [
     { inputLimits: { "iron-plate": 0 } },
     { maxMachines: 1 },
@@ -148,11 +165,10 @@ test("blocks export for supply and machine constraints, and auto-batches saturat
     outputs: [{ recipe: "electronic-circuit", rate: 300 }],
   });
   expect(batched.issues).toEqual([]);
-  expect(batched.sections).toBe(2);
-  expect(batched.bottlenecks.map((entry) => entry.name)).toEqual([
-    "copper-cable",
-  ]);
-  expect(createLayout(batched).sections).toBe(2);
+  expect(batched.sections).toBe(1);
+  expect(batched.bottlenecks).toEqual([]);
+  expect(batched.transport.find((entry) => entry.name === "copper-cable").beltRates).toEqual([900]);
+  expect(createLayout(batched).sections).toBe(1);
 
   const single = plan({
     outputs: [{ recipe: "electronic-circuit", rate: 300 }],
@@ -162,7 +178,25 @@ test("blocks export for supply and machine constraints, and auto-batches saturat
   expect(single.sections).toBe(1);
 });
 
-test("auto-batches the saturated circuit-from-ore red belt scenario into 2 parallel sections", () => {
+test("40 cable/s fits on both sides of one green belt for 4 advanced circuits/s from ore", () => {
+  const result = plan({
+    spaceAge: true,
+    outputs: [{ recipe: "advanced-circuit", rate: 4 }],
+    rateUnit: "items/s",
+    belt: "turbo-transport-belt",
+    fromOre: true,
+    layoutMode: "compact",
+  });
+  expect(result.issues).toEqual([]);
+  expect(result.sections).toBe(1);
+  expect(result.bottlenecks).toEqual([]);
+  expect(result.machineCount).toBe(142);
+  expect(result.transport.find((entry) => entry.name === "copper-cable")).toMatchObject({
+    rate: 2400, laneCapacity: 1800, beltCapacity: 3600, lanes: 2, belts: 1,
+  });
+});
+
+test("uses one red belt for 21 cable/s and avoids rounding up every smelting step", () => {
   const result = plan({
     outputs: [{ recipe: "electronic-circuit", rate: 7 }],
     rateUnit: "items/s",
@@ -171,19 +205,19 @@ test("auto-batches the saturated circuit-from-ore red belt scenario into 2 paral
     layoutMode: "compact",
   });
   expect(result.issues).toEqual([]);
-  expect(result.sections).toBe(2);
-  expect(result.bottlenecks[0].name).toBe("copper-cable");
-  expect(result.machineCount).toBe(72);
+  expect(result.sections).toBe(1);
+  expect(result.bottlenecks).toEqual([]);
+  expect(result.machineCount).toBe(71);
   expect(
     Object.fromEntries(result.units.map((u) => [u.recipe, u.sectionCounts])),
   ).toEqual({
-    "iron-plate": [6, 6],
-    "copper-plate": [9, 9],
-    "copper-cable": [7, 7],
-    "electronic-circuit": [14, 14],
+    "iron-plate": [12],
+    "copper-plate": [17],
+    "copper-cable": [14],
+    "electronic-circuit": [28],
   });
   for (const entry of result.transport) {
-    expect(entry.perSectionRate).toBeLessThanOrEqual(entry.laneCapacity);
+    expect(entry.perSectionRate).toBeLessThanOrEqual(entry.beltCapacity);
   }
 });
 
@@ -340,7 +374,11 @@ test("plans processing units with sulfuric-acid fluid supply and compatible mach
 
   const splitPipe = finishPlan(
     [{ recipe: "processing-unit", factory: "assembling-machine-2", count: 2, crafts: 2 }],
-    [{ name: "sulfuric-acid", rate: 72001, type: "fluid" }],
+    [
+      { name: "sulfuric-acid", rate: 72001, type: "fluid" },
+      { name: "electronic-circuit", rate: 40 },
+      { name: "advanced-circuit", rate: 4 },
+    ],
     [{ name: "processing-unit", rate: 2 }],
     DEFAULT_CONFIG,
   );
@@ -348,9 +386,7 @@ test("plans processing units with sulfuric-acid fluid supply and compatible mach
   expect(splitPipe.sections).toBe(2);
   expect(splitPipe.bottlenecks[0].name).toBe("sulfuric-acid");
 
-  // Direct finishPlan checks smallest-slice capacity: 9 full-capacity AM2s
-  // cannot run at 202.5 crafts/section in a [5, 4] split so they resolve to 3×3,
-  // whereas 9 AM2s at 300 total crafts have headroom in the 4-machine slice.
+  // Both full-load and partial-load fixed counts fit a single two-lane belt.
   const fullOdd = finishPlan(
     [{ recipe: "copper-cable", factory: "assembling-machine-2", count: 9, crafts: 405 }],
     [{ name: "copper-plate", rate: 405 }],
@@ -358,8 +394,8 @@ test("plans processing units with sulfuric-acid fluid supply and compatible mach
     DEFAULT_CONFIG,
   );
   expect(fullOdd.issues).toEqual([]);
-  expect(fullOdd.sections).toBe(3);
-  expect(fullOdd.units[0].sectionCounts).toEqual([3, 3, 3]);
+  expect(fullOdd.sections).toBe(1);
+  expect(fullOdd.units[0].sectionCounts).toEqual([9]);
 
   const headroomOdd = finishPlan(
     [{ recipe: "copper-cable", factory: "assembling-machine-2", count: 9, crafts: 300 }],
@@ -368,8 +404,8 @@ test("plans processing units with sulfuric-acid fluid supply and compatible mach
     DEFAULT_CONFIG,
   );
   expect(headroomOdd.issues).toEqual([]);
-  expect(headroomOdd.sections).toBe(2);
-  expect(headroomOdd.units[0].sectionCounts).toEqual([5, 4]);
+  expect(headroomOdd.sections).toBe(1);
+  expect(headroomOdd.units[0].sectionCounts).toEqual([9]);
 });
 
 test("builds plastic bars in chemical plants as an intermediate and supports external override", () => {

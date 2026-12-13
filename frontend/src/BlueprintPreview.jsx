@@ -235,7 +235,9 @@ const Factory = memo(function Factory({ blueprint }) {
 });
 
 function portName(port) {
-  return title(port.item) + (port.fluid ? " (pipe)" : "") + (port.section ? ` #${port.section}` : "");
+  const section = port.section ? ` #${port.section}` : "";
+  const belt = port.belt ? ` · Belt ${port.belt}` : "";
+  return title(port.item) + (port.fluid ? " (pipe)" : "") + section + belt;
 }
 
 function portWidth(port) {

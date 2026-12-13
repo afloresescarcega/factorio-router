@@ -24,7 +24,9 @@ test("floating-point tolerances do not accept zero supply or miss a deliberate t
   expect(plan({ outputs: outputs("copper-cable", 450) }).sections).toBe(1);
   const split = plan({ outputs: outputs("copper-cable", 450 + 1e-7) });
   expect(split.issues).toEqual([]);
-  expect(split.sections).toBe(2);
+  expect(split.sections).toBe(1);
+  expect(split.transport[0]).toMatchObject({ lanes: 2, belts: 1 });
+  expect(plan({ outputs: outputs("copper-cable", 900 + 1e-7) }).transport[0].belts).toBe(2);
 });
 
 test("Space Age defaults off and gates turbo belts and belt stacking with actionable errors", () => {
@@ -43,12 +45,12 @@ test("stack changes recalculate automatic counts and still reject insufficient m
   expect(plan({ ...config, inputStackSize: 4 }).units[0].count).toBe(8);
 });
 
-test.each(Object.keys(BELTS))("%s: every stack pairing and unit obeys both independent lane limits and auto-splits above them", (belt) => {
+test.each(Object.keys(BELTS))("%s: every stack pairing and unit adds a belt only above the independent full-belt limits", (belt) => {
   for (let inputStackSize = 1; inputStackSize <= 4; inputStackSize++) {
     for (let outputStackSize = 1; outputStackSize <= 4; outputStackSize++) {
       for (const rateUnit of RATE_UNITS) {
         // Cable produces two items from one plate. Either side can bottleneck.
-        const maximum = Math.min(BELTS[belt].laneRate * inputStackSize * 2, BELTS[belt].laneRate * outputStackSize);
+        const maximum = 2 * Math.min(BELTS[belt].laneRate * inputStackSize * 2, BELTS[belt].laneRate * outputStackSize);
         const scale = rateScale(rateUnit, belt, outputStackSize);
         const config = { spaceAge: true, belt, inputStackSize, outputStackSize, rateUnit, outputs: outputs("copper-cable", maximum / scale) };
         const valid = plan(config);
@@ -58,9 +60,12 @@ test.each(Object.keys(BELTS))("%s: every stack pairing and unit obeys both indep
         expect(valid.inputs[0].rate).toBeCloseTo(maximum / 2, 7);
         const batched = plan({ ...config, outputs: outputs("copper-cable", (maximum + 0.01) / scale) });
         expect(batched.issues, JSON.stringify(config)).toEqual([]);
-        expect(batched.sections).toBe(2);
+        expect(valid.transport.every((entry) => entry.belts === 1)).toBe(true);
+        expect(batched.sections).toBe(1);
+        expect(batched.transport.some((entry) => entry.belts === 2)).toBe(true);
         for (const entry of batched.transport) {
-          expect(entry.perSectionRate).toBeLessThanOrEqual(entry.laneCapacity);
+          expect(entry.beltRates.every((rate) => !rateExceeds(rate, entry.beltCapacity))).toBe(true);
+          expect(entry.beltRates.reduce((sum, rate) => sum + rate, 0)).toBeCloseTo(entry.rate, 7);
         }
       }
     }
@@ -68,14 +73,14 @@ test.each(Object.keys(BELTS))("%s: every stack pairing and unit obeys both indep
 });
 
 test("stacked inputs do not grant stacked capacity to intermediate producers", () => {
-  const config = { spaceAge: true, inputStackSize: 4, outputs: outputs("electronic-circuit", 200) };
+  const config = { spaceAge: true, inputStackSize: 4, outputs: outputs("electronic-circuit", 400) };
   const batched = plan(config);
   expect(batched.issues).toEqual([]);
-  expect(batched.sections).toBe(2);
-  expect(batched.bottlenecks[0].name).toBe("copper-cable");
+  expect(batched.sections).toBe(1);
+  expect(batched.transport.find((entry) => entry.name === "copper-cable").belts).toBe(2);
   const stacked = plan({ ...config, outputStackSize: 2 });
   expect(stacked.issues).toEqual([]);
-  expect(stacked.sections).toBe(1);
+  expect(stacked.transport.every((entry) => entry.belts === 1)).toBe(true);
   const supplied = plan({ ...config, externalItems: ["copper-cable"] });
   expect(supplied.issues).toEqual([]);
   expect(supplied.sections).toBe(1);
@@ -83,10 +88,10 @@ test("stacked inputs do not grant stacked capacity to intermediate producers", (
 });
 
 test("stacked outputs do not increase external supply capacity or input inserter speed", () => {
-  const batched = plan({ spaceAge: true, outputStackSize: 4, outputs: outputs("iron-gear-wheel", 300) });
+  const batched = plan({ spaceAge: true, outputStackSize: 4, outputs: outputs("iron-gear-wheel", 600) });
   expect(batched.issues).toEqual([]);
-  expect(batched.sections).toBe(2);
-  expect(batched.bottlenecks[0].name).toBe("iron-plate");
+  expect(batched.sections).toBe(1);
+  expect(batched.transport.find((entry) => entry.name === "iron-plate").belts).toBe(2);
   for (const recipe of RECIPES) {
     const factory =
       recipe.category === "smelting"
@@ -101,18 +106,18 @@ test("stacked outputs do not increase external supply capacity or input inserter
 });
 
 test("requested surplus and intermediate consumption share the same capacity budget", () => {
-  const config = { spaceAge: true, outputStackSize: 2, outputs: [...outputs("electronic-circuit", 200), ...outputs("copper-cable", 300)] };
+  const config = { spaceAge: true, outputStackSize: 2, outputs: [...outputs("electronic-circuit", 200), ...outputs("copper-cable", 1200)] };
   const single = plan(config);
   expect(single.issues).toEqual([]);
-  expect(single.sections).toBe(1);
-  const splitSurplus = plan({ ...config, outputs: [...outputs("electronic-circuit", 200), ...outputs("copper-cable", 301)] });
+  expect(single.transport.find((entry) => entry.name === "copper-cable").belts).toBe(1);
+  const splitSurplus = plan({ ...config, outputs: [...outputs("electronic-circuit", 200), ...outputs("copper-cable", 1201)] });
   expect(splitSurplus.issues).toEqual([]);
-  expect(splitSurplus.sections).toBe(2);
-  expect(splitSurplus.bottlenecks[0].name).toBe("copper-cable");
+  expect(splitSurplus.sections).toBe(1);
+  expect(splitSurplus.transport.find((entry) => entry.name === "copper-cable").belts).toBe(2);
   // Duplicate rows are merged before checking throughput.
-  const splitMerged = plan({ outputs: [...outputs("copper-cable", 225), ...outputs("copper-cable", 226)] });
+  const splitMerged = plan({ outputs: [...outputs("copper-cable", 450), ...outputs("copper-cable", 451)] });
   expect(splitMerged.issues).toEqual([]);
-  expect(splitMerged.sections).toBe(2);
+  expect(splitMerged.transport[0].belts).toBe(2);
 });
 
 test.each(RATE_UNITS)("%s supply limits use the input stack height, not the output height", (rateUnit) => {
@@ -147,8 +152,8 @@ test("belt multiples follow belt/stack choices, while item rates remain fixed", 
   expect(plan({ ...config, spaceAge: true, rateUnit: "items/s", belt: "turbo-transport-belt", outputStackSize: 4 }).outputs[0].rate).toBe(15);
   const twoBelts = plan({ ...config, outputs: outputs("copper-cable", 2) });
   expect(twoBelts.issues).toEqual([]);
-  expect(twoBelts.sections).toBe(4);
-  expect(createLayout(twoBelts).sections).toBe(4);
+  expect(twoBelts.sections).toBe(1);
+  expect(createLayout(twoBelts).annotations.filter((port) => port.kind === "output")).toHaveLength(2);
 });
 
 test.each([0, -1, 1.5, 5, Infinity, NaN, "", " ", "bad", null, true, [], {}])("rejects invalid stack height %j at both boundaries", (value) => {

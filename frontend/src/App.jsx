@@ -13,7 +13,7 @@ import {
   title,
   formatRate,
 } from "./planner.js";
-import { createLayout } from "./layout.js";
+import { createLayout, MAX_PIPE_EXTENT } from "./layout.js";
 import { encodeBlueprint } from "./blueprintFactory.js";
 import { planHelmodString } from "./main.js";
 import BlueprintPreview from "./BlueprintPreview.jsx";
@@ -172,24 +172,110 @@ function BlueprintViewPanel({ layout, plan, view, string, transport }) {
     </div>
   );
 }
-function formatBottleneckSummary(plan) {
-  const top = plan.bottlenecks?.[0];
-  if (!top) return "";
-  const capacity = top.type === "fluid" ? top.pipeCapacity : top.laneCapacity;
-  const unit = top.type === "fluid" ? "per pipe" : `per ${BELTS[plan.belt].name.toLowerCase()} lane`;
-  const extra = plan.bottlenecks.length - 1;
-  const materialWord = extra === 1 ? "material" : "materials";
-  const extraText = extra > 0 ? ` (${extra} other ${materialWord} also over one lane)` : "";
-  return `${title(top.name)} needs ${formatRate(top.rate)}/min (${formatRate(capacity)}/min ${unit})${extraText}.`;
+function OutputRate({ rate, capacity, belts }) {
+  const load = (rate / (capacity * belts)) * 100;
+  const label = belts === 1 ? "output belt" : `${belts} output belts`;
+  return (
+    <div className="rate-feedback">
+      <p>
+        {perSecond(rate / 60)} · {formatRate(rate)} items/min · {formatRate(load)}% of {label}
+      </p>
+      <div className="lane-meter" aria-hidden="true">
+        <div style={{ width: `${Math.min(100, load)}%` }} />
+      </div>
+    </div>
+  );
 }
+
+function beltLoadRows(plan, rateUnit) {
+  const external = new Set(plan.inputs.map((input) => input.name));
+  const scale = rateUnit === "items/min" ? 1 : 60;
+  const unit = scale === 1 ? "items/min" : "items/s";
+  return plan.transport.flatMap((entry) => {
+    if (!entry.beltRates) return [];
+    return entry.beltRates.map((rate, i) => {
+      const { name, beltCapacity, laneCapacity, beltRates } = entry;
+      const number = beltRates.length > 1 ? ` · Belt ${i + 1} of ${beltRates.length}` : "";
+      const load = 100 * rate / beltCapacity;
+      let lanes = "One lane";
+      if (rateExceeds(rate, laneCapacity)) lanes = external.has(name) ? "Feed both lanes" : "Both lanes";
+      return {
+        name, load, lanes,
+        label: title(name) + number,
+        rate: `${formatRate(rate / scale)} / ${formatRate(beltCapacity / scale)} ${unit}`,
+      };
+    });
+  }).sort((a, b) => b.load - a.load);
+}
+
+function BeltLoads({ plan, rateUnit }) {
+  const rows = beltLoadRows(plan, rateUnit);
+  const busiest = rows[0];
+  return (
+    <details className="belt-loads">
+      <summary>
+        <strong>Belt loads</strong>
+        <span>
+          {busiest.label} · {busiest.rate} · {formatRate(busiest.load)}% · {busiest.lanes}
+        </span>
+      </summary>
+      <div className="belt-rows">
+        <p className="help">
+          Planned demand against full belt capacity{plan.sections > 1 && " in each section"}.
+          {" "}Shared belts include intermediate use and final output.
+        </p>
+        {rows.map((row) => (
+          <div className="belt-row" key={row.label}>
+            <ItemIcon name={row.name} size={26} />
+            <div>{row.label}<small>{row.lanes}</small></div>
+            <div className="belt-rate">
+              {row.rate}
+              <div className="lane-meter" aria-hidden="true">
+                <div style={{ width: `${row.load}%` }} />
+              </div>
+            </div>
+            <strong>{formatRate(row.load)}%</strong>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function inputRoutes(plan, input, scale) {
+  const { sections } = plan;
+  if (input.type === "fluid")
+    return sections > 1 ? ` · ${sections} pipes of ${formatRate(input.rate / scale / sections)}` : "";
+  const { belts, beltRates, laneCapacity } = plan.transport.find((t) => t.name === input.name);
+  const both = beltRates.some((rate) => rateExceeds(rate, laneCapacity));
+  if (belts === 1) return both ? " · Feed both lanes" : "";
+  const rates = new Set(beltRates.map((rate) => formatRate(rate / scale)));
+  return rates.size === 1 ? ` · ${belts} belts of ${formatRate(beltRates[0] / scale)}` : ` · ${belts} belts`;
+}
+
 function inputSupplyHint(plan) {
   if (plan?.sections > 1) {
     return `Total demand is split evenly across ${plan.sections} parallel sections — feed each section's marked entrance on the west edge.`;
   }
+  if (plan?.transport.some((entry) => entry.belts > 1))
+    return "Feed each marked entrance at the rate shown in the layout.";
   const fluidSuffix = plan?.inputs.some((input) => input.type === "fluid")
     ? " and each fluid at its marked pipe entrance."
     : ".";
   return `Feed each listed item at its marked belt entrance${fluidSuffix}`;
+}
+
+function SectionNotice({ plan }) {
+  const pipe = plan.bottlenecks[0];
+  const reason = pipe
+    ? `${title(pipe.name)} needs ${formatRate(pipe.rate / 60)} fluid/s. Each pipe carries up to ${formatRate(pipe.pipeCapacity / 60)} fluid/s.`
+    : `Separate pipe networks keep each run within ${MAX_PIPE_EXTENT} tiles.`;
+  return (
+    <div className="section-notice" role="note">
+      <strong>Auto-batched into {plan.sections} parallel sections</strong>
+      <p>{reason} Feed each section at 1/{plan.sections} of the total rate.</p>
+    </div>
+  );
 }
 let nextOutputId = 1;
 const createOutput = (output) => ({ ...output, id: nextOutputId++ });
@@ -247,7 +333,7 @@ export default function App() {
   const { plan, layout, string } = result;
   const inputScale = rateScale(config.rateUnit, config.belt, config.inputStackSize);
   const outputScale = rateScale(config.rateUnit, config.belt, config.outputStackSize);
-  const outputLaneCapacity = BELTS[config.belt].laneRate * config.outputStackSize;
+  const outputBeltCapacity = rateScale("belts", config.belt, config.outputStackSize);
   const selectedRecipes = config.outputs.map((output) => output.recipe);
   const updateOutput = (index, patch) =>
     update({
@@ -483,7 +569,7 @@ export default function App() {
                 {config.rateUnit === "belts" && (
                   <p className="help">
                     Enter a fraction or multiple of a belt. 1 output belt = {formatRate(outputScale / 60)}{" "}
-                    items/s. Rates above half a belt automatically split into parallel sections.
+                    items/s. Both lanes count. Extra belts are added only where needed.
                   </p>
                 )}
                 <div className="output-targets">
@@ -521,36 +607,14 @@ export default function App() {
                           <Icon name="close" size={16} />
                         </button>
                       </div>
-                      {numericRate(output.rate) > 0 &&
-                        (() => {
-                          const perMinute = Number(output.rate) * outputScale;
-                          const lanes = requiredLanes(perMinute, outputLaneCapacity);
-                          return (
-                            <div className="rate-feedback">
-                              <p>
-                                {perSecond(perMinute / 60)} · {formatRate(perMinute)} items/min
-                                {lanes > 1 ? (
-                                  <>
-                                    {" · "}
-                                    <strong>{lanes} output lanes</strong> (auto-split)
-                                  </>
-                                ) : (
-                                  <>
-                                    {" · "}
-                                    {formatRate((perMinute / outputLaneCapacity) * 100)}% of output lane
-                                  </>
-                                )}
-                              </p>
-                              <div className="lane-meter" aria-hidden="true">
-                                <div
-                                  style={{
-                                    width: `${Math.min(100, (perMinute / outputLaneCapacity) * 100)}%`,
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })()}
+                      {numericRate(output.rate) > 0 && (
+                        <OutputRate
+                          rate={Number(output.rate) * outputScale}
+                          capacity={outputBeltCapacity}
+                          belts={plan?.transport.find((entry) => entry.name === output.recipe)?.belts ??
+                            requiredLanes(Number(output.rate) * outputScale, outputBeltCapacity)}
+                        />
+                      )}
                     </div>
                   ))}
                 </div>
@@ -656,13 +720,23 @@ export default function App() {
                 </label>
               </div>
               {config.spaceAge && (
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={config.outputStackSize > 1}
+                    onChange={(e) => update({ outputStackSize: e.target.checked ? 2 : 1 })}
+                  />{" "}
+                  Use stack inserters
+                </label>
+              )}
+              {config.spaceAge && (
                 <details className="stacking-options">
                   <summary>
                     Belt stacking{" "}
                     <span>
                       {config.inputStackSize > 1 || config.outputStackSize > 1
                         ? `${config.inputStackSize}× in · ${config.outputStackSize}× out`
-                        : "Optional · Space Age"}
+                        : "Unstacked"}
                     </span>
                   </summary>
                   <div className="field-pair">
@@ -687,8 +761,8 @@ export default function App() {
                     ))}
                   </div>
                   <p className="help">
-                    Inputs must arrive already stacked. Output stacking adds stack inserters to every machine,
-                    including intermediates. Input inserter speeds stay conservative.
+                    Input stacks must arrive pre-stacked. Stack inserters load all machine outputs,
+                    including intermediates. Input inserter speeds stay the same.
                   </p>
                   <p className="help">
                     2 high requires Stack inserter research; 3 / 4 high require Transport belt capacity 1 / 2.
@@ -722,7 +796,8 @@ export default function App() {
               </label>
             </SettingsPanel>
             <SettingsPanel heading="Input supply" icon="supply" unit={inputLimitHeader(config.rateUnit)}>
-              {(plan?.sections > 1 || config.inputStackSize > 1 || config.rateUnit === "belts") && (
+              {(plan?.sections > 1 || plan?.transport.some((entry) => entry.belts > 1) ||
+                config.inputStackSize > 1 || config.rateUnit === "belts") && (
                 <p className="help">
                   {inputSupplyHint(plan)}
                   {config.inputStackSize > 1 &&
@@ -759,8 +834,7 @@ export default function App() {
                         )}
                         <small>
                           Needs {formatRate(need)} {unitLabel}
-                          {plan.sections > 1 &&
-                            ` · ${plan.sections} ${isFluid ? "pipes" : "lanes"} of ${formatRate(need / plan.sections)}`}
+                          {inputRoutes(plan, input, scale)}
                           {invalidLimit && <strong> · must be 0 or greater</strong>}
                           {short && <strong> · limit is {formatRate(need - limit)} short</strong>}
                         </small>
@@ -827,16 +901,8 @@ export default function App() {
                   </button>
                 </div>
               </div>
-              {plan && plan.sections > 1 && !plan.issues.length && (
-                <div className="section-notice" role="note">
-                  <strong>Auto-batched into {plan.sections} parallel sections</strong>
-                  <p>
-                    {formatBottleneckSummary(plan)} Each section runs at 1/
-                    {plan.sections} rate with its own west input and east output lanes, wired into one power
-                    grid.
-                  </p>
-                </div>
-              )}
+              {layout && plan.sections > 1 && <SectionNotice plan={plan} />}
+              {layout && <BeltLoads plan={plan} rateUnit={plannedConfig.rateUnit} />}
               {result.error && (
                 <div className="constraint-error" role="alert">
                   {result.error}

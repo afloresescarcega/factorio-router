@@ -66,20 +66,21 @@ test("native CLI never emits blueprints for invalid Space Age constraints", () =
   }
 });
 
-test("native CLI auto-batches over-lane targets and validates multi-section blueprints", () => {
-  for (const patch of [
-    { outputs: [{ recipe: "copper-cable", rate: 0.501 }] },
-    { inputStackSize: 1 },
+test("native CLI only doubles the saturated belt and falls back to sections for pipe limits", () => {
+  for (const [patch, description] of [
+    [{ outputs: [{ recipe: "copper-cable", rate: 1.01 }] }, /Copper cable \(belt 2\)/],
+    [{ inputStackSize: 1, outputs: [{ recipe: "copper-cable", rate: 0.75 }] }, /Copper plate \(belt 2\)/],
+    [{ rateUnit: "items/min", outputs: [{ recipe: "sulfur", rate: 4900 }] }, /Split into 2 parallel sections/],
   ]) {
     const result = run(JSON.stringify({
       spaceAge: true, belt: "turbo-transport-belt", rateUnit: "belts", inputStackSize: 4, outputStackSize: 4,
-      outputs: [{ recipe: "copper-cable", rate: 0.5 }], ...patch,
+      ...patch,
     }), ["--plan", "--compact"]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /passed schema/);
     const blueprint = decodeBlueprint(result.stdout.trim()).blueprint;
-    assert.match(blueprint.label, /\(2×\)/);
-    assert.match(blueprint.description, /Split into 2 parallel sections/);
+    assert.equal(blueprint.label.includes("(2×)"), patch.outputs[0].recipe === "sulfur");
+    assert.match(blueprint.description, description);
   }
 });
 

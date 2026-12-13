@@ -175,8 +175,8 @@ function inspect(layout) {
     return match.section;
   };
   const inputsByKey = new Map();
-  const addSource = (section, item, entity) => {
-    const mapKey = `${section}:${item}`;
+  const addSource = (section, item, belt, entity) => {
+    const mapKey = `${section}:${item}:${belt}`;
     const starts = inputsByKey.get(mapKey) || [];
     starts.push(entity);
     inputsByKey.set(mapKey, starts);
@@ -186,7 +186,7 @@ function inspect(layout) {
   )) {
     const input = tiles.get(key(annotation.x + 0.5, annotation.y + 0.5));
     expect(isTransport(input), `missing input ${annotation.item}`).toBe(true);
-    addSource(annotation.section ?? 1, annotation.item, input);
+    addSource(annotation.section ?? 1, annotation.item, annotation.belt ?? 1, input);
   }
   const requiredPickups = [];
   for (const entity of entities.filter((e) => e.name.includes("inserter"))) {
@@ -205,15 +205,16 @@ function inspect(layout) {
     expect(drop, `missing inserter drop ${entity.entity_number}`).toBeDefined();
     const machine = MACHINES[pickup.name] ? pickup : drop;
     const section = sectionOfY(machine.position.y);
-    const recipe = layout.annotations.find(
+    const column = layout.annotations.find(
       (a) =>
         a.kind === "machine" &&
         (a.section ?? 1) === section &&
         a.x + 0.5 === machine.position.x,
-    )?.item;
-    expect(recipe).toBeDefined();
+    );
+    expect(column).toBeDefined();
+    const recipe = column.item;
     if (machine === pickup) {
-      addSource(section, recipe, drop);
+      addSource(section, recipe, column.routes[recipe] + 1, drop);
     } else {
       const data = RECIPES.find((r) => r.id === recipe);
       const solids = solidIngredients(data);
@@ -221,16 +222,18 @@ function inspect(layout) {
       if (entity.position.y > machine.position.y + 1) index = 3;
       else if (entity.position.x > machine.position.x) index = 2;
       else index = reach === 2 ? 1 : 0;
-      requiredPickups.push({ section, item: solids[index].name, pickup });
+      const item = solids[index].name;
+      requiredPickups.push({ section, item, belt: column.routes[item] + 1, pickup });
     }
   }
-  for (const { section, item } of requiredPickups)
+  for (const { section, item, belt } of requiredPickups)
     expect(
-      inputsByKey.has(`${section}:${item}`),
-      `missing material source ${item} in section ${section}`,
+      inputsByKey.has(`${section}:${item}:${belt}`),
+      `missing material source ${item} belt ${belt} in section ${section}`,
     ).toBe(true);
   for (const [sourceKey, starts] of inputsByKey) {
-    const [sectionStr, item] = sourceKey.split(":");
+    const [sectionStr, item, beltStr] = sourceKey.split(":");
+    const belt = Number(beltStr);
     const section = Number(sectionStr);
     // Each producer must deliver within its own section, including every
     // wrapped producer column, and never cross-contaminate another section.
@@ -240,7 +243,7 @@ function inspect(layout) {
         expect(
           reachableTiles.has(required.pickup.entity_number),
           `section ${section} ${item} from ${start.entity_number} route to section ${required.section} ${required.item}`,
-        ).toBe(required.section === section && required.item === item);
+        ).toBe(required.section === section && required.item === item && required.belt === belt);
       for (const output of layout.annotations.filter((a) => a.kind === "output")) {
         const exit = tiles.get(key(output.x + 0.5, output.y + 0.5));
         expect(isTransport(exit), `missing output ${output.item}`).toBe(true);
@@ -248,7 +251,7 @@ function inspect(layout) {
         expect(
           reachableTiles.has(exit.entity_number),
           `section ${section} ${item} from ${start.entity_number} route to section ${outputSection} final output ${output.item}`,
-        ).toBe(outputSection === section && output.item === item);
+        ).toBe(outputSection === section && output.item === item && (output.belt ?? 1) === belt);
       }
     }
   }
@@ -407,6 +410,53 @@ function inspect(layout) {
   }
   expect(connected.size).toBe(poles.length);
 }
+
+// Count actual opposing side-loads onto eastbound belts in the encoded blueprint.
+function twoSidedMerges(blueprint, belt) {
+  const tiles = new Map(blueprint.entities.filter((e) => e.name === belt)
+    .map(({ position: { x, y }, direction }) => [key(x, y), direction]));
+  return blueprint.entities.filter(({ position: { x, y }, name, direction }) =>
+    name === belt && direction === 4 &&
+    tiles.get(key(x, y - 1)) === 8 && tiles.get(key(x, y + 1)) === 0,
+  );
+}
+
+test.each(["standard", "compact"])("%s fills both lanes without overloading any cable pickup column", (layoutMode) => {
+  const layout = build({ layoutMode, outputs: [{ recipe: "copper-cable", rate: 900 }] });
+  const encoded = encodeBlueprint(layout.blueprint);
+  expect(validateBlueprintString(encoded)).toEqual({ ok: true, errors: [] });
+  const { blueprint } = decodeBlueprint(encoded);
+  const columns = layout.annotations.filter((a) => a.kind === "machine");
+  expect(columns.map((a) => a.count)).toEqual([5, 5]);
+  expect(twoSidedMerges(blueprint, "transport-belt")).toHaveLength(2);
+  expect(layout.annotations.filter((a) => a.kind === "output")).toHaveLength(1);
+  inspect(layout);
+});
+
+test.each(["standard", "compact"])("%s doubles only the saturated iron feed and keeps one gear exit", (layoutMode) => {
+  const layout = build({ layoutMode, outputs: [{ recipe: "iron-gear-wheel", rate: 900 }] });
+  expect(layout.sections).toBe(1);
+  const entrances = layout.annotations.filter((a) => a.kind === "input");
+  expect(entrances.map((a) => [a.item, a.belt, a.rate])).toEqual([
+    ["iron-plate", 1, 900], ["iron-plate", 2, 900],
+  ]);
+  expect(layout.annotations.filter((a) => a.kind === "output")).toHaveLength(1);
+  expect(layout.blueprint.blueprint.description).toContain("Iron plate (belt 2)");
+  inspect(layout);
+});
+
+test("compact advanced circuits share one cable belt and pack tighter than the two-section layout", () => {
+  const layout = build({
+    layoutMode: "compact", fromOre: true, spaceAge: true, belt: "turbo-transport-belt",
+    rateUnit: "items/s", outputs: [{ recipe: "advanced-circuit", rate: 4 }],
+  });
+  expect(layout.sections).toBe(1);
+  expect(layout.annotations.filter((a) => a.kind === "input")).toHaveLength(4);
+  expect(layout.annotations.filter((a) => a.kind === "output")).toHaveLength(1);
+  expect(twoSidedMerges(layout.blueprint.blueprint, "turbo-transport-belt")).toHaveLength(2);
+  expect(footprint(layout)).toBeLessThan(56 * 131 * 0.8);
+  inspect(layout);
+});
 
 test("complex multi-output line has reachable, isolated routes and connected power", () => {
   const layout = build({
@@ -731,7 +781,7 @@ test("compact mode is opt-in, deterministic, and does not mutate the plan", () =
   expect(plan).toEqual(original);
 });
 
-test("compact mode rejects production plans with constraint issues and auto-batches yellow-belt splitter lines", () => {
+test("compact mode rejects production plans with constraint issues and routes extra yellow belts within the splitter line", () => {
   const infeasible = planProduction({
     ...DEFAULT_CONFIG,
     ...suppliedSplitterConfig,
@@ -748,10 +798,10 @@ test("compact mode rejects production plans with constraint issues and auto-batc
     belt: "transport-belt",
   });
   expect(yellowPlan.issues).toEqual([]);
-  expect(yellowPlan.sections).toBe(3);
+  expect(yellowPlan.sections).toBe(1);
   const yellowCompact = createLayout(yellowPlan, { compact: true });
   const yellowStandard = createLayout(yellowPlan, { compact: false });
-  expect(yellowCompact.sections).toBe(3);
+  expect(yellowCompact.sections).toBe(1);
   expect(footprint(yellowCompact)).toBeLessThan(footprint(yellowStandard));
   inspect(yellowCompact);
   inspect(yellowStandard);
@@ -922,32 +972,32 @@ test.each(Object.keys(BELTS))(
 );
 
 test.each(["standard", "compact"])(
-  "%s parallel sections isolate transport and fluids per section while sharing one connected power grid",
+  "%s multiple belts and pipe sections isolate materials while sharing one power grid",
   (layoutMode) => {
     const scenarios = [
-      // Exact screenshot scenario: 7/s electronic circuits on red belt from ore (2 sections).
+      // The shared cable bus needs both lanes.
       {
         outputs: [{ recipe: "electronic-circuit", rate: 7 }],
         rateUnit: "items/s",
         belt: "fast-transport-belt",
         fromOre: true,
-        expectedSections: 2,
+        expectedSections: 1,
       },
-      // Input saturation: 1 full red belt of iron gear wheels needs 2 lanes of iron plates.
+      // Half a red belt of gears needs one full belt of plates.
       {
         outputs: [{ recipe: "iron-gear-wheel", rate: 15 }],
         rateUnit: "items/s",
         belt: "fast-transport-belt",
-        expectedSections: 2,
+        expectedSections: 1,
       },
       // Multi-belt output saturation: 1.5 yellow belts (3 lanes) of copper cable.
       {
         outputs: [{ recipe: "copper-cable", rate: 1.5 }],
         rateUnit: "belts",
         belt: "transport-belt",
-        expectedSections: 3,
+        expectedSections: 1,
       },
-      // Multi-fluid + EM plants + odd manual machine overrides across sections.
+      // Multi-fluid + EM plants + odd manual machine overrides.
       {
         spaceAge: true,
         electronicsMachine: "electromagnetic-plant",
@@ -955,6 +1005,17 @@ test.each(["standard", "compact"])(
         outputs: [{ recipe: "processing-unit", rate: 15 }],
         fromOre: true,
         machineOverrides: { "copper-cable": { count: 9 } },
+        expectedSections: 1,
+      },
+      {
+        outputs: [{ recipe: "electronic-circuit", rate: 600 }, { recipe: "copper-cable", rate: 200 }],
+        expectedSections: 1,
+      },
+      {
+        spaceAge: true,
+        belt: "turbo-transport-belt",
+        outputStackSize: 2,
+        outputs: [{ recipe: "sulfur", rate: 4900 }],
         expectedSections: 2,
       },
     ];
@@ -971,7 +1032,13 @@ test.each(["standard", "compact"])(
       );
       expect(inputXs.size).toBe(1);
       expect(outputXs.size).toBe(1);
-      expect(layout.blueprint.blueprint.label).toContain(`(${expectedSections}×)`);
+      expect(layout.blueprint.blueprint.label.includes("×")).toBe(expectedSections > 1);
+      for (const target of scenario.outputs) {
+        const ports = layout.annotations.filter((a) => a.kind === "output" && a.item === target.recipe);
+        const expected = scenario.rateUnit === "belts" ? 1350 : target.rate;
+        const scale = scenario.rateUnit === "items/s" ? 60 : 1;
+        expect(ports.reduce((sum, a) => sum + a.rate, 0)).toBeCloseTo(expected * scale);
+      }
       inspect(layout);
       const encoded = encodeBlueprint(layout.blueprint);
       expect(validateBlueprintString(encoded)).toEqual({ ok: true, errors: [] });
@@ -1060,6 +1127,17 @@ test("D6: compact and multi-section blueprints never exceed Factorio's 5-wire li
   }
 });
 
+test("use the fewest sections that fit the pipe reach after combining busy belts", () => {
+  const config = { fromOre: true, outputs: [{ recipe: "processing-unit", rate: 28 }] };
+  const standard = build(config);
+  const compact = build({ ...config, layoutMode: "compact" });
+  expect(standard.sections).toBe(2);
+  expect(compact.sections).toBe(1);
+  expect(standard.blueprint.blueprint.description).toMatch(/320.tile/);
+  inspect(standard);
+  inspect(compact);
+});
+
 test("D7: fluid pipeline extent stays <= 320 in compact mode when feasible and fails loudly otherwise", () => {
   const large = planProduction({
     ...DEFAULT_CONFIG,
@@ -1070,6 +1148,7 @@ test("D7: fluid pipeline extent stays <= 320 in compact mode when feasible and f
     outputStackSize: 4,
     maxMachines: 1000,
     intermediates: false,
+    layoutMode: "compact",
     outputs: [{ recipe: "electric-engine-unit", rate: 3600 }],
   });
   const compactLayout = createLayout(large, { compact: true });
@@ -1087,7 +1166,7 @@ test("D8: compactArrangement minimizes actual footprint area (copper-cable count
     { compact: true },
   );
   inspect(layout);
-  expect(layout.footprint).toEqual({ width: 27, height: 42, area: 1134 });
+  expect(layout.footprint).toEqual({ width: 25, height: 42, area: 1050 });
 });
 
 test("D1-D7/E2: deterministic seeded property check across standard and compact layouts", () => {
