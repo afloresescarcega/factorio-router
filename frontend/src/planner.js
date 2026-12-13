@@ -1,3 +1,8 @@
+import { routeBelts, splitCount } from "./beltRoutes.js";
+import { formatRate, title } from "./format.js";
+import { fitsPipeExtent, MAX_PIPE_EXTENT } from "./layout.js";
+export { splitCount } from "./beltRoutes.js";
+export { formatRate, title } from "./format.js";
 import {
   RECIPES,
   MACHINES,
@@ -40,8 +45,6 @@ export const DEFAULT_CONFIG = {
   inputLimits: {},
   machineOverrides: {},
 };
-export const title = (id) =>
-  id.replaceAll("-", " ").replace(/^./, (c) => c.toUpperCase());
 const addRate = (map, name, rate) => map.set(name, (map.get(name) || 0) + rate);
 
 const machineFor = (factory) =>
@@ -129,12 +132,6 @@ export function validateUnit(unit, config = {}) {
   };
 }
 
-export function splitCount(total, sections) {
-  const base = Math.floor(total / sections);
-  const remainder = total % sections;
-  return Array.from({ length: sections }, (_, index) => base + (index < remainder ? 1 : 0));
-}
-
 function countDependencies(unit, producers, cache, seen = new Set()) {
   if (cache.has(unit)) return cache.get(unit);
   if (seen.has(unit)) return 0;
@@ -214,12 +211,8 @@ function buildTransportEntry(name, rate, inputs, belt, inputStackSize, outputSta
   };
 }
 
-function entryCapacity(entry) {
-  return entry.type === "fluid" ? entry.pipeCapacity : entry.laneCapacity;
-}
-
 function computeTransport(units, inputs, belt, inputStackSize, outputStackSize) {
-  // Merges side-load one belt lane. Budget against that lane, not the full belt.
+  // A shared belt carries both intermediate consumption and any surplus for export.
   const traffic = new Map();
   for (const unit of units) {
     const recipe = recipeById[unit.recipe];
@@ -238,27 +231,6 @@ function computeTransport(units, inputs, belt, inputStackSize, outputStackSize) 
   );
 }
 
-function checkTransportIssue(entry, belt, reason = "") {
-  const suffix = reason ? ` ${reason}` : "";
-  if (entry.type === "fluid") {
-    if (!rateExceeds(entry.rate, entry.pipeCapacity)) return null;
-    return `${title(entry.name)} needs ${formatRate(entry.rate)}/min; this layout budgets ${formatRate(entry.pipeCapacity)}/min per pipe (1,200/s).${suffix || " Reduce the target."}`;
-  }
-  if (!rateExceeds(entry.rate, entry.laneCapacity)) return null;
-  return `${title(entry.name)} needs ${formatRate(entry.rate)}/min; this layout allows ${formatRate(entry.laneCapacity)}/min per ${BELTS[belt].name.toLowerCase()} lane.${suffix || " Use a faster belt, increase the relevant stack size, or reduce the target."}`;
-}
-
-function unsplitReason(entry, neededSections, hasEnoughMachines) {
-  if (!hasEnoughMachines) {
-    return `Splitting across ${neededSections} sections requires at least ${neededSections} machines per production step.`;
-  }
-  const hint =
-    entry.type === "fluid"
-      ? " Adjust the machine counts."
-      : " Adjust the machine counts, use a faster belt, or increase the stack size.";
-  return `Fixed machine counts cannot be split across ${neededSections} or more parallel sections without under-sizing a section.${hint}`;
-}
-
 function validateExternalInputs(ordered, normalizedInputs) {
   const producedItems = new Set(ordered.map((unit) => unit.results[0].name));
   const consumedItems = new Set(
@@ -270,82 +242,81 @@ function validateExternalInputs(ordered, normalizedInputs) {
   }
 }
 
-function hasExplicitSectionSplit(ordered, neededSections) {
-  return (
-    neededSections > 1 &&
-    ordered.every(
-      (unit) =>
-        Array.isArray(unit.sectionCounts) &&
-        unit.sectionCounts.length === neededSections &&
-        unit.sectionCounts.every((count) => Number.isInteger(count) && count >= 1) &&
-        unit.sectionCounts.reduce((sum, count) => sum + count, 0) === unit.count,
-    )
-  );
+function machinesPerSection(groups) {
+  return groups.reduce((sum, group) => sum + group.required, 0);
 }
 
-function canSplitSections(ordered, rawTransport, outputStackSize, count) {
-  const unitsFit = ordered.every((unit) => {
-    const minSlice = Math.floor(unit.count / count);
-    if (minSlice < 1) return false;
-    const sliceCapacity =
-      minSlice *
-      craftingCapacity(recipeById[unit.recipe], unit.factory, outputStackSize);
-    return !rateExceeds(unit.crafts / count, sliceCapacity);
-  });
-  if (!unitsFit) return false;
-  return rawTransport.every(
-    (entry) => !rateExceeds(entry.rate / count, entryCapacity(entry)),
+// Size and place only the candidate's columns and buses. The full blueprint
+// is built once, after selecting the smallest feasible number of pipe networks.
+function routeProduction(steps, traffic, outputStackSize, layout, fixed) {
+  const pipes = traffic.filter((entry) => entry.type === "fluid");
+  const minimum = Math.max(1, ...pipes.map((pipe) => pipe.lanes));
+  const capacityFor = (unit) => craftingCapacity(recipeById[unit.recipe], unit.factory, outputStackSize);
+  function candidate(sections) {
+    const issues = [];
+    const routing = routeBelts(steps, traffic, sections, capacityFor, MAX_MACHINES);
+    const units = steps.map((unit) => sizeUnit(unit, routing, issues));
+    const machineCount = units.reduce((sum, unit) => sum + unit.count, 0);
+    return { sections, transport: routing.transport, units, machineCount, issues };
+  }
+  const first = candidate(minimum);
+  if (!pipes.length || first.machineCount > MAX_MACHINES) return first;
+  if (first.issues.length && (!fixed || minimum === 1)) return first;
+
+  const maxSections = Math.min(
+    Math.floor(MAX_MACHINES / steps.length),
+    ...steps.map((unit) => Number(unit.count) || MAX_MACHINES),
   );
+  for (let n = minimum; n <= maxSections; n++) {
+    const plan = n === minimum ? first : candidate(n);
+    if (plan.issues.length || plan.machineCount > MAX_MACHINES) continue;
+    if (fitsPipeExtent({ ...layout, ...plan })) return plan;
+  }
+  if (first.issues.length) {
+    const pipe = pipes.find((entry) => entry.lanes === minimum);
+    first.issues.push(
+      `${title(pipe.name)} needs ${formatRate(pipe.rate)}/min at ${formatRate(PIPE_RATE)}/min per pipe. Fixed machine counts cannot be split across ${minimum} or more parallel sections.`,
+    );
+  } else {
+    first.issues.push(`The pipe network exceeds ${MAX_PIPE_EXTENT} tiles. Use compact layout or reduce the target.`);
+  }
+  return first;
 }
 
-function findSectionSplitCount(ordered, rawTransport, outputStackSize, neededSections) {
-  const minUnitCount = Math.min(...ordered.map((unit) => unit.count));
-  for (let candidate = neededSections; candidate <= minUnitCount; candidate++) {
-    if (canSplitSections(ordered, rawTransport, outputStackSize, candidate)) {
-      return candidate;
-    }
+function sizeUnit(unit, routing, issues) {
+  const { sections, groups } = routing;
+  const recipe = recipeById[unit.recipe];
+  const machine = MACHINES[unit.factory];
+  const beltGroups = groups.get(unit.recipe);
+  const perSectionRequired = machinesPerSection(beltGroups);
+  const required = perSectionRequired * sections;
+  const isAuto = unit.count === undefined || unit.count === "";
+  let count = isAuto ? required : Number(unit.count);
+  if (isAuto && count > MAX_MACHINES) {
+    issues.push(
+      `${recipe.name} needs ${required} ${machine.name.toLowerCase()} machines (maximum ${MAX_MACHINES}). Reduce the target or use faster machines or belts.`,
+    );
+    count = MAX_MACHINES;
+  } else if (!Number.isInteger(count) || count < 1 || count > MAX_MACHINES) {
+    issues.push(
+      `Machine count for ${recipe.name} must be a whole number between 1 and ${MAX_MACHINES}.`,
+    );
+    count = Math.min(required, MAX_MACHINES);
+  } else if (count < required) {
+    const detail = sections > 1 ? ` (${perSectionRequired} per section across ${sections} sections)` : "";
+    issues.push(
+      `${recipe.name} needs at least ${required} ${machine.name.toLowerCase()} machines${detail} for this target.`,
+    );
   }
-  return null;
-}
-
-function resolveSections(ordered, rawTransport, belt, outputStackSize, issues) {
-  const neededSections = Math.max(1, ...rawTransport.map((entry) => entry.lanes));
-  if (neededSections === 1) {
-    for (const unit of ordered) {
-      unit.sectionCounts ??= [unit.count];
-    }
-    return 1;
-  }
-  if (hasExplicitSectionSplit(ordered, neededSections)) {
-    return neededSections;
-  }
-  // Fixed-count callers (Helmod or direct finishPlan) feed every parallel
-  // section at 1/count of the total rate, so each unit's smallest integer
-  // slice must cover 1/count of its crafts within single-lane/pipe limits.
-  const resolved = findSectionSplitCount(
-    ordered,
-    rawTransport,
-    outputStackSize,
-    neededSections,
-  );
-  if (resolved !== null) {
-    for (const unit of ordered) {
-      unit.sectionCounts = splitCount(unit.count, resolved);
-    }
-    return resolved;
-  }
-  const hasEnoughMachines = ordered.every(
-    (unit) => unit.count >= neededSections,
-  );
-  for (const entry of rawTransport) {
-    const reason = unsplitReason(entry, neededSections, hasEnoughMachines);
-    const issue = checkTransportIssue(entry, belt, reason);
-    if (issue) issues.push(issue);
-  }
-  for (const unit of ordered) {
-    unit.sectionCounts = [unit.count];
-  }
-  return 1;
+  return {
+    ...unit,
+    count,
+    required,
+    perSectionRequired,
+    beltGroups,
+    sectionCounts: count >= sections ? splitCount(count, sections) : undefined,
+    utilization: (unit.crafts * recipe.time) / (machine.speed * 60 * count),
+  };
 }
 
 function checkInputLimitIssues(
@@ -396,9 +367,8 @@ function buildPlanWarnings({
     `Sizing includes conservative inserter budgets (90 items/min for fast, 45 for long-handed${stackBudgetNote}). Normal quality, no modules. Actual belt loading can affect throughput; verify the line in Factorio.`,
   ];
   if (sections > 1) {
-    const pipeNote = hasFluids ? " and pipe" : "";
     warnings.push(
-      `Split into ${sections} parallel sections so every ${BELTS[belt].name.toLowerCase()} lane${pipeNote} stays within capacity. Feed each section's west entrances at 1/${sections} of the total rate.`,
+      `Split into ${sections} parallel sections to keep pipes within capacity and the ${MAX_PIPE_EXTENT}-tile reach limit. Feed each section's west entrances at 1/${sections} of the total rate.`,
     );
   }
   if (hasFluids) {
@@ -423,47 +393,29 @@ function buildPlanWarnings({
 }
 
 export function finishPlan(units, inputs, outputs, config = {}) {
-  const { belt, rateUnit, inputStackSize, outputStackSize, spaceAge } = transportSettings(config);
-  const effectiveConfig = { ...config, spaceAge };
+  const validated = units.map((unit) => validateUnit(unit, config));
+  return buildPlan(validated, inputs, outputs, config, true);
+}
+
+function buildPlan(units, inputs, outputs, config, fixed) {
+  const { belt, rateUnit, inputStackSize, outputStackSize } = transportSettings(config);
   const layoutMode = config.layoutMode ?? DEFAULT_CONFIG.layoutMode;
   if (!["standard", "compact"].includes(layoutMode))
     throw new Error("Choose a standard or compact layout.");
   const maxMachines = Number(config.maxMachines ?? 200);
-  const ordered = orderedUnits(units.map((unit) => validateUnit(unit, effectiveConfig)));
+  const steps = orderedUnits(units);
   if (!Array.isArray(outputs) || !outputs.length)
     throw new Error("Add at least one output target.");
   const normalizedInputs = inputs.map(normalizeInput);
-  validateExternalInputs(ordered, normalizedInputs);
-  const machineCount = ordered.reduce((sum, unit) => sum + unit.count, 0);
-  if (!machineCount) throw new Error("Add at least one production step.");
-  const issues = [];
-  const rawTransport = computeTransport(
-    ordered,
-    normalizedInputs,
-    belt,
-    inputStackSize,
-    outputStackSize,
-  );
-  const sections = resolveSections(
-    ordered,
-    rawTransport,
-    belt,
-    outputStackSize,
-    issues,
-  );
-  const transport = rawTransport.map((entry) => ({
-    ...entry,
-    perSectionRate: entry.rate / sections,
-  }));
-  const bottlenecks =
-    sections > 1
-      ? transport
-          .filter((entry) => entry.lanes > 1)
-          .sort(
-            (a, b) =>
-              b.rate / entryCapacity(b) - a.rate / entryCapacity(a),
-          )
-      : [];
+  validateExternalInputs(steps, normalizedInputs);
+  if (!steps.length) throw new Error("Add at least one production step.");
+  const traffic = computeTransport(steps, normalizedInputs, belt, inputStackSize, outputStackSize);
+  const layout = { inputs: normalizedInputs, outputs, layoutMode };
+  const { transport, sections, units: ordered, machineCount, issues } =
+    routeProduction(steps, traffic, outputStackSize, layout, fixed);
+  const bottlenecks = transport
+    .filter((entry) => entry.type === "fluid" && entry.lanes > 1)
+    .sort((a, b) => b.rate - a.rate);
   if (!Number.isInteger(maxMachines) || maxMachines < 1 || maxMachines > MAX_MACHINES)
     issues.push(`Machine budget must be a whole number between 1 and ${MAX_MACHINES}.`);
   if (machineCount > maxMachines)
@@ -503,14 +455,8 @@ export function finishPlan(units, inputs, outputs, config = {}) {
   };
 }
 
-export function formatRate(value) {
-  if (value !== 0 && Math.abs(value) < 0.01)
-    return value.toLocaleString("en-US", { maximumSignificantDigits: 3 });
-  return Number(value.toFixed(2)).toLocaleString("en-US");
-}
-
 export function planProduction(config) {
-  const { belt, rateUnit, inputStackSize, outputStackSize, spaceAge } = transportSettings(config);
+  const { belt, rateUnit, outputStackSize, spaceAge } = transportSettings(config);
   const effectiveConfig = { ...config, spaceAge };
   if (
     !Array.isArray(config.outputs) ||
@@ -523,8 +469,7 @@ export function planProduction(config) {
   const demand = new Map(),
     factories = new Map(),
     external = new Map(),
-    targets = new Map(),
-    issues = [];
+    targets = new Map();
   const supplied = new Set(config.externalItems || []);
   if (!config.fromOre)
     ["iron-plate", "copper-plate", "steel-plate", "stone-brick"].forEach(
@@ -572,78 +517,19 @@ export function planProduction(config) {
   const externalInputs = [...external].map(([name, rate]) =>
     normalizeInput({ name, rate }),
   );
-  const preliminaryUnits = [...demand].map(([recipeId, crafts]) => ({
-    recipe: recipeId,
-    factory: factories.get(recipeId) || factoryFor(recipeById[recipeId], effectiveConfig),
+  const units = [...demand].map(([recipe, crafts]) => ({
+    recipe,
     crafts,
+    factory: factories.get(recipe),
+    ingredients: recipeById[recipe].ingredients,
+    results: recipeById[recipe].results,
+    count: config.machineOverrides?.[recipe]?.count,
   }));
-  const preliminaryTransport = computeTransport(
-    preliminaryUnits,
-    externalInputs,
-    belt,
-    inputStackSize,
-    outputStackSize,
-  );
-  const sections = Math.max(
-    1,
-    ...preliminaryTransport.map((entry) => entry.lanes),
-  );
-  const units = [...demand].map(([recipeId, crafts]) => {
-    const recipe = recipeById[recipeId];
-    const override = config.machineOverrides?.[recipeId] || {};
-    const factory = factories.get(recipeId) || factoryFor(recipe, effectiveConfig);
-    const machine = MACHINES[factory];
-    if (!machine || !canCraft(machine, recipe))
-      throw new Error(`Select a compatible machine for ${recipe.name}.`);
-    const perSectionCrafts = crafts / sections;
-    const unitCapacity = craftingCapacity(recipe, factory, outputStackSize);
-    let perSectionRequired = Math.max(1, Math.ceil(perSectionCrafts / unitCapacity));
-    if (
-      perSectionRequired > 1 &&
-      !rateExceeds(perSectionCrafts, (perSectionRequired - 1) * unitCapacity)
-    ) {
-      perSectionRequired -= 1;
-    }
-    const required = perSectionRequired * sections;
-    const isAuto = override.count === undefined || override.count === "";
-    let count = isAuto ? required : Number(override.count);
-    if (isAuto && count > MAX_MACHINES) {
-      const sectionText =
-        sections > 1 ? ` across ${sections} parallel sections` : "";
-      issues.push(
-        `${recipe.name} needs ${required} ${machine.name.toLowerCase()} machines${sectionText} (maximum ${MAX_MACHINES}). Reduce the target or use faster machines or belts.`,
-      );
-      count = MAX_MACHINES;
-    } else if (!Number.isInteger(count) || count < 1 || count > MAX_MACHINES) {
-      issues.push(
-        `Machine count for ${recipe.name} must be a whole number between 1 and ${MAX_MACHINES}.`,
-      );
-      count = Math.min(required, MAX_MACHINES);
-    } else if (count < required) {
-      issues.push(
-        sections > 1
-          ? `${recipe.name} needs at least ${required} ${machine.name.toLowerCase()} machines (${perSectionRequired} per section across ${sections} sections) for this target.`
-          : `${recipe.name} needs at least ${required} ${machine.name.toLowerCase()} machines for this target.`,
-      );
-    }
-    const sectionCounts = count >= sections ? splitCount(count, sections) : undefined;
-    return {
-      recipe: recipeId,
-      factory,
-      count,
-      crafts,
-      required,
-      perSectionRequired,
-      ...(sectionCounts ? { sectionCounts } : {}),
-      utilization: (crafts * recipe.time) / (machine.speed * 60 * count),
-    };
-  });
-  const plan = finishPlan(
+  return buildPlan(
     units,
     externalInputs,
     [...targets].map(([name, rate]) => ({ name, rate })),
-    { ...effectiveConfig, sections },
+    effectiveConfig,
+    false,
   );
-  plan.issues.push(...issues);
-  return plan;
 }

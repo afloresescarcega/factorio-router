@@ -481,6 +481,69 @@ main {
   transition: width .2s ease-out;
 }
 
+.belt-loads {
+  padding-inline: var(--pad);
+  border-top: 1px solid #1b1d1d;
+  background: #303232;
+  font-size: .9rem;
+  container-type: inline-size;
+}
+
+.belt-loads summary {
+  padding-block: 9px;
+}
+
+.belt-loads summary strong {
+  color: var(--amber);
+  margin-right: 14px;
+}
+
+.belt-rows {
+  max-height: 320px;
+  overflow: auto;
+  padding-bottom: 5px;
+}
+
+.belt-rows .help {
+  padding-bottom: 9px;
+}
+
+.belt-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(125px, 30%) 62px;
+  align-items: center;
+  gap: 10px;
+  padding-block: 7px;
+  border-top: 1px solid #202222;
+  font-weight: 600;
+}
+
+.belt-rate, .belt-row strong {
+  text-align: right;
+}
+
+.belt-rate .lane-meter {
+  margin-top: 4px;
+}
+
+@container (max-width: 465px) {
+  .belt-loads summary span {
+    display: block;
+    margin-top: 2px;
+  }
+
+  .belt-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+
+  .belt-rate {
+    grid-row: 2;
+    grid-column: 2 / -1;
+    text-align: left;
+  }
+}
+
 .output-target + .output-target, .add-output {
   margin-top: 14px;
 }

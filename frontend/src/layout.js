@@ -1,4 +1,6 @@
-import { BELTS, title, formatRate } from "./planner.js";
+import { splitCount } from "./beltRoutes.js";
+import { title, formatRate } from "./format.js";
+import { BELTS, rateExceeds } from "./transport.js";
 import {
   MACHINES,
   fluidIngredients,
@@ -88,27 +90,55 @@ function rightExtent({ unit, geometry }) {
   return Math.max(...extents);
 }
 
-function nextColumnX(previous, leftLane, compact) {
+function nextColumnX(previous, leftLane, leftItem, compact) {
   if (!previous) return 0;
-  const spacing = compact
-    ? rightExtent(previous) - leftLane + 2
-    : COLUMN_SPACING;
-  return previous.x + spacing;
+  if (!compact) return previous.x + COLUMN_SPACING;
+  // Unrelated vertical runs can touch. Two branches on the same bus need
+  // one extra tile for the eastbound splitter feeding the second branch.
+  const rightItem = solidIngredients(previous.unit)[2]?.name ?? previous.unit.recipe;
+  const gap = leftItem === rightItem ? 2 : 1;
+  return previous.x + rightExtent(previous) - leftLane + gap;
 }
 
-function buildColumns(units, compact, columnLimit) {
+// Output inserters all drop on the far lane. Wrap before this vertical
+// collector saturates, even when there is room for a taller column.
+function collectorLimit(count, rate, capacity) {
+  if (!rateExceeds(rate, capacity)) return count;
+  const limit = Math.floor(count * capacity / rate);
+  return rateExceeds((limit + 1) * rate / count, capacity) ? limit : limit + 1;
+}
+
+function columnGroups(plan) {
+  const traffic = new Map(plan.transport.map((entry) => [entry.name, entry]));
+  return plan.units.flatMap((unit) => {
+    const { perSectionRate, laneCapacity } = traffic.get(unit.recipe);
+    const spare = splitCount(unit.count - unit.perSectionRequired, unit.beltGroups.length);
+    return unit.beltGroups.map(({ required, share, routes }, i) => {
+      const count = required + spare[i];
+      const limit = collectorLimit(count, perSectionRate * share, laneCapacity);
+      if (limit < 1) throw new Error(`A single ${title(unit.recipe)} machine exceeds one output lane.`);
+      return { unit, count, limit, routes };
+    });
+  });
+}
+
+function buildColumns(groups, compact, columnLimit) {
   const columns = [];
-  for (const unit of units) {
-    for (let remaining = unit.count; remaining > 0; remaining -= columnLimit) {
-      const solids = solidIngredients(unit);
-      const geometry = machineGeometry(unit.factory, compact, solids.length);
-      const usedLanes = geometry.lanes.slice(0, solids.length);
-      const leftLane = usedLanes.length ? Math.min(...usedLanes) : -2;
+  for (const group of groups) {
+    const { unit, routes, count } = group;
+    const limit = Math.min(columnLimit, group.limit);
+    const solids = solidIngredients(unit);
+    const geometry = machineGeometry(unit.factory, compact, solids.length);
+    const usedLanes = geometry.lanes.slice(0, solids.length);
+    const leftLane = usedLanes.length ? Math.min(...usedLanes) : -2;
+    const leftItem = (solids[1] ?? solids[0])?.name;
+    for (let remaining = count; remaining > 0; remaining -= limit) {
       columns.push({
         unit,
+        routes,
         geometry,
-        count: Math.min(columnLimit, remaining),
-        x: nextColumnX(columns.at(-1), leftLane, compact),
+        count: Math.min(limit, remaining),
+        x: nextColumnX(columns.at(-1), leftLane, leftItem, compact),
       });
     }
   }
@@ -116,31 +146,37 @@ function buildColumns(units, compact, columnLimit) {
 }
 
 function buildBuses(plan, columns) {
-  const items = [
-    ...new Set(
-      plan.units.flatMap((unit) =>
-        [...unit.ingredients, ...unit.results].map((item) => item.name),
-      ),
-    ),
-  ];
-  const buses = items.map((item, i) => ({
-    item,
-    fluid: isFluidName(item),
-    row: -10 - i * 5,
-    taps: [],
-    feeders: [],
-  }));
-  const busFor = new Map(buses.map((bus) => [bus.item, bus]));
-  for (const column of columns) {
-    solidIngredients(column.unit).forEach((item, i) =>
-      busFor.get(item.name).taps.push(column.x + column.geometry.channels[i]),
+  const items = new Set(plan.units.flatMap((unit) =>
+    [...unit.ingredients, ...unit.results].map((item) => item.name),
+  ));
+  const traffic = new Map(plan.transport.map((entry) => [entry.name, entry]));
+  const buses = [];
+  const busFor = new Map();
+  for (const item of items) {
+    const entry = traffic.get(item);
+    const rates = entry.beltRates ?? [entry.perSectionRate];
+    const routes = rates.map((rate, index) => ({
+      item,
+      rate,
+      share: rate / entry.perSectionRate,
+      belt: rates.length > 1 ? index + 1 : undefined,
+      fluid: isFluidName(item),
+      balance: !plan.inputs.some((input) => input.name === item) && rateExceeds(rate, entry.laneCapacity),
+      band: buses.length + index,
+      taps: [],
+      feeders: [],
+    }));
+    busFor.set(item, routes);
+    buses.push(...routes);
+  }
+  for (const { x, unit, geometry, routes } of columns) {
+    solidIngredients(unit).forEach(({ name }, i) =>
+      busFor.get(name)[routes[name]].taps.push(x + geometry.channels[i]),
     );
-    fluidIngredients(column.unit).forEach((fluid, i) =>
-      busFor.get(fluid.name).taps.push(column.x + column.geometry.fluidPipeLanes[i]),
+    fluidIngredients(unit).forEach(({ name }, i) =>
+      busFor.get(name)[0].taps.push(x + geometry.fluidPipeLanes[i]),
     );
-    busFor.get(column.unit.results[0].name).feeders.push(
-      column.x + column.geometry.outputBelt,
-    );
+    busFor.get(unit.recipe)[routes[unit.recipe]].feeders.push(x + geometry.outputBelt);
   }
   return buses;
 }
@@ -213,15 +249,28 @@ function packCompactBuses(buses) {
     let band = ends.findIndex((end) => end + 1 < bus.from);
     if (band === -1) band = ends.length;
     ends[band] = Math.max(bus.to, ...bus.taps);
-    bus.row = -5 - band * 4;
+    bus.band = band;
   }
 }
 
+function assignBusRows(buses, compact) {
+  if (compact) packCompactBuses(buses);
+  const balanced = new Set(buses.filter((bus) => bus.balance).map((bus) => bus.band));
+  const rows = [compact ? -5 : -10];
+  const spacing = compact ? 4 : 5;
+  for (let i = 1; i < buses.length; i++)
+    rows.push(rows[i - 1] - (balanced.has(i - 1) ? 6 : spacing));
+  let top = 0;
+  for (const bus of buses) {
+    bus.row = rows[bus.band];
+    top = Math.min(top, bus.row - (bus.balance ? 3 : 0));
+  }
+  return top;
+}
+
 // Keep recipe dependency order while packing the lanes and their splitter taps.
-// A spare tile between columns prevents a downstream splitter from occupying
-// the preceding column's tap or output feeder on a shared material bus.
-function arrange(plan, compact, columnLimit, fixedEdges = null) {
-  const columns = buildColumns(plan.units, compact, columnLimit);
+function arrange(plan, compact, columnLimit, fixedEdges = null, groups = columnGroups(plan)) {
+  const columns = buildColumns(groups, compact, columnLimit);
   const buses = buildBuses(plan, columns);
   const { leftEdge, rightEdge } = resolveHorizontalEdges(
     columns,
@@ -230,7 +279,7 @@ function arrange(plan, compact, columnLimit, fixedEdges = null) {
     fixedEdges,
   );
   assignBusSpans(buses, plan, leftEdge, rightEdge);
-  if (compact) packCompactBuses(buses);
+  const top = assignBusRows(buses, compact);
   const bottom = Math.max(
     ...columns.map(({ unit, count, geometry }) => {
       const lastRow = (count - 1) * geometry.rowSpacing;
@@ -248,8 +297,8 @@ function arrange(plan, compact, columnLimit, fixedEdges = null) {
       return Math.max(machineBottom, lowestExtra);
     }),
   );
-  const top = Math.min(...buses.map((bus) => bus.row));
   return {
+    top,
     columns,
     buses,
     leftEdge,
@@ -265,9 +314,10 @@ function compactArrangement(plan) {
   // Search column heights rather than imposing a tall or wide shape. Geometry
   // alone is cheap to evaluate; entities are generated only for the winner.
   // Prefer candidates whose fluid pipelines stay within Factorio 2.0's 320-tile extent.
-  const maximum = Math.max(...plan.units.map((unit) => unit.count));
+  const groups = columnGroups(plan);
+  const maximum = Math.max(...groups.map((group) => group.limit));
   for (let limit = 1; limit <= maximum; limit++) {
-    const candidate = arrange(plan, true, limit);
+    const candidate = arrange(plan, true, limit, null, groups);
     const candidateOk = candidate.maxFluidSpan <= MAX_PIPE_EXTENT;
     const bestOk = best && best.maxFluidSpan <= MAX_PIPE_EXTENT;
     if (
@@ -467,6 +517,17 @@ function placeBusRun(ctx, bus) {
   }
 }
 
+// Split a single collector lane evenly. One half side-loads from below,
+// the other tunnels under the bus and turns back to load the opposite lane.
+function placeLaneBalancer(ctx, x, row) {
+  ctx.add(ctx.tier.splitter, x - 0.5, row + 2 + ctx.yShift, { direction: NORTH });
+  ctx.belt(x, row + 1, NORTH);
+  ctx.underground(x - 1, row + 1, NORTH, "input");
+  ctx.underground(x - 1, row - 2, NORTH, "output");
+  ctx.belt(x - 1, row - 3, EAST);
+  for (let y = row - 3; y < row; y++) ctx.belt(x, y, SOUTH);
+}
+
 function placeBusBranches(ctx, buses, bus) {
   if (bus.fluid) {
     for (const x of bus.taps)
@@ -482,14 +543,16 @@ function placeBusBranches(ctx, buses, bus) {
       direction: SOUTH,
       ownRow: bus.row,
     });
-  for (const x of bus.feeders)
+  for (const x of bus.feeders) {
+    if (bus.balance) placeLaneBalancer(ctx, x, bus.row);
     placeVerticalBelt(ctx, buses, {
       x,
-      from: bus.row + 1,
+      from: bus.row + (bus.balance ? 3 : 1),
       to: -3,
       direction: NORTH,
       ownRow: bus.row,
     });
+  }
 }
 
 function placeBuses(ctx, sectionPlan, arrangement, sectionNumber) {
@@ -505,7 +568,8 @@ function placeBuses(ctx, sectionPlan, arrangement, sectionNumber) {
         kind: "input",
         ...(bus.fluid ? { fluid: true } : {}),
         ...sectionTag,
-        rate: sectionPlan.inputs.find((input) => input.name === bus.item).rate,
+        ...(bus.belt ? { belt: bus.belt } : {}),
+        rate: bus.rate,
       });
     }
     if (bus.exported) {
@@ -515,7 +579,8 @@ function placeBuses(ctx, sectionPlan, arrangement, sectionNumber) {
         item: bus.item,
         kind: "output",
         ...sectionTag,
-        rate: sectionPlan.outputs.find((output) => output.name === bus.item).rate,
+        ...(bus.belt ? { belt: bus.belt } : {}),
+        rate: sectionPlan.outputs.find((output) => output.name === bus.item).rate * bus.share,
       });
     }
     placeBusBranches(ctx, buses, bus);
@@ -622,6 +687,7 @@ function placeColumn(ctx, column, isLast, sectionTag) {
     y: -1 + ctx.yShift,
     item: unit.recipe,
     kind: "machine",
+    routes: column.routes,
     ...sectionTag,
     count,
   });
@@ -719,7 +785,8 @@ function buildPoleWires(poles) {
 function formatAnnotationLine(a) {
   const sectionLabel = a.section ? ` (section ${a.section})` : "";
   const fluidLabel = a.fluid ? " (pipe)" : "";
-  return `${a.kind}${sectionLabel}: ${title(a.item)}${fluidLabel} ${formatRate(a.rate)}/min at (${a.x + 0.5}, ${a.y + 0.5})`;
+  const beltLabel = a.belt ? ` (belt ${a.belt})` : "";
+  return `${a.kind}${sectionLabel}: ${title(a.item)}${fluidLabel}${beltLabel} ${formatRate(a.rate)}/min at (${a.x + 0.5}, ${a.y + 0.5})`;
 }
 
 function buildSectionPlans(plan, sections) {
@@ -778,14 +845,13 @@ function buildArrangements(sectionPlans, compact) {
           rightEdge: sharedRightEdge,
         }),
   );
-  for (const arrangement of arrangements) {
-    if (arrangement.maxFluidSpan > MAX_PIPE_EXTENT) {
-      throw new Error(
-        `Fluid pipe network spans ${arrangement.maxFluidSpan} tiles (Factorio 2.0 limit is ${MAX_PIPE_EXTENT}). Use compact layout, faster machines, or reduce the target.`,
-      );
-    }
-  }
   return { arrangements, sharedLeftEdge, sharedRightEdge };
+}
+
+export function fitsPipeExtent(plan) {
+  const sections = buildSectionPlans(plan, plan.sections);
+  const { arrangements } = buildArrangements(sections, plan.layoutMode === "compact");
+  return arrangements.every((arrangement) => arrangement.maxFluidSpan <= MAX_PIPE_EXTENT);
 }
 
 function closestPolePair(polesA, polesB) {
@@ -847,17 +913,10 @@ function bridgeSectionPower(
 }
 
 function buildBlueprintMetadata(plan, sections, compact, hasFluids, annotations) {
-  const laneKind = hasFluids ? "belt lane and pipe" : "belt lane";
   const intro = hasFluids
     ? "Inputs enter from the west (belts for items, pipes for fluids); outputs leave to the east. Connect the poles to power."
     : "Inputs enter from the west; outputs leave to the east. Connect the poles to power.";
-  const lines = [];
-  if (sections > 1) {
-    lines.push(
-      `Split into ${sections} parallel sections so every ${laneKind} stays within capacity.`,
-    );
-  }
-  lines.push(intro);
+  const lines = [intro];
   if (compact) {
     lines.push(
       "Compact layout: tightly packed machine columns and shared bus rows for separate material runs.",
@@ -906,7 +965,7 @@ function computeLayoutMetrics(entities, firstArrangement, compact, sections) {
         }
       : {
           left: firstArrangement.leftEdge - 2,
-          top: Math.min(...firstArrangement.buses.map((bus) => bus.row)) - 3,
+          top: firstArrangement.top - 3,
           right: firstArrangement.rightEdge + 2,
           bottom: Math.max(
             extents.bottom + 2,
@@ -936,6 +995,13 @@ export function createLayout(
     sectionPlans,
     compact,
   );
+  for (const arrangement of arrangements) {
+    if (arrangement.maxFluidSpan > MAX_PIPE_EXTENT) {
+      throw new Error(
+        `Fluid pipe network spans ${arrangement.maxFluidSpan} tiles (Factorio 2.0 limit is ${MAX_PIPE_EXTENT}). Use compact layout, faster machines, or reduce the target.`,
+      );
+    }
+  }
   const tier = BELTS[plan.belt];
   const entities = [],
     occupied = new Set(),
@@ -1029,8 +1095,9 @@ export function createLayout(
   let previousBottom = null;
   for (let s = 0; s < sections; s++) {
     const arrangement = arrangements[s];
-    const sectionTop = Math.min(...arrangement.buses.map((bus) => bus.row));
-    const yShift = s === 0 ? 0 : previousBottom + SECTION_GAP - sectionTop;
+    const sectionTop = arrangement.top;
+    const gap = compact ? 1 : SECTION_GAP;
+    const yShift = s === 0 ? 0 : previousBottom + gap - sectionTop;
     previousBottom = placeSection(
       sectionPlans[s],
       arrangement,

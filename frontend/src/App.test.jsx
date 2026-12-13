@@ -240,11 +240,38 @@ test("rate units convert targets and supply together without changing the bluepr
   expect(showExport().value).toBe(original);
   fireEvent.change(screen.getByLabelText("Rate units"), { target: { value: "belts" } });
   expect(screen.getByLabelText("Output rate 1").valueAsNumber).toBeCloseTo(1 / 15, 10);
-  expect(screen.getByText(/Enter a fraction or multiple/)).toHaveTextContent("automatically split into parallel sections");
+  expect(screen.getByText(/Enter a fraction or multiple/)).toHaveTextContent("Both lanes count");
   expect(showExport().value).toBe(original);
   fireEvent.change(screen.getByLabelText("Rate units"), { target: { value: "items/min" } });
   expect(screen.getByLabelText("Output rate 1")).toHaveValue(60);
   expect(showExport().value).toBe(original);
+});
+
+test("the advanced circuit layout shows both cable lanes and offers stack inserters without stacked inputs", () => {
+  render(<App />);
+  expect(screen.queryByLabelText("Use stack inserters")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText("Space Age"));
+  fireEvent.change(screen.getByLabelText("Output recipe 1"), { target: { value: "advanced-circuit" } });
+  fireEvent.change(screen.getByLabelText("Belts"), { target: { value: "turbo-transport-belt" } });
+  fireEvent.click(screen.getByLabelText("Include electric smelting from ore"));
+  fireEvent.click(screen.getByLabelText("Compact layout"));
+  fireEvent.change(screen.getByLabelText("Rate units"), { target: { value: "items/s" } });
+  fireEvent.change(screen.getByLabelText("Output rate 1"), { target: { value: "4" } });
+  expect(screen.getByText(/4 items\/s · 240 items\/min/)).toHaveTextContent("6.67% of output belt");
+  const loads = screen.getByText("Belt loads").closest("summary");
+  expect(loads).toHaveTextContent("Copper cable · 40 / 60 items/s · 66.67% · Both lanes");
+  expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  const toggle = screen.getByLabelText("Use stack inserters");
+  expect(toggle).toBeVisible();
+  fireEvent.click(toggle);
+  expect(screen.getByLabelText("Output stacks")).toHaveValue("2");
+  expect(screen.getByLabelText("Input stacks")).toHaveValue("1");
+  const stacked = decodeBlueprint(showExport().value).blueprint;
+  const arms = stacked.entities.filter((e) => e.name === "stack-inserter");
+  expect(arms).toHaveLength(127);
+  expect(arms.every((e) => e.override_stack_size === 2)).toBe(true);
+  fireEvent.click(toggle);
+  expect(decodeBlueprint(showExport().value).blueprint.entities.some((e) => e.name === "stack-inserter")).toBe(false);
 });
 
 test("green belts and independent stacking generate real entities and recover safely from overload", () => {
@@ -261,18 +288,18 @@ test("green belts and independent stacking generate real entities and recover sa
   const exported = decodeBlueprint(showExport().value).blueprint;
   expect(exported.entities.some((entity) => entity.name === "turbo-transport-belt")).toBe(true);
   expect(exported.entities.filter((entity) => entity.name === "stack-inserter").every((entity) => entity.override_stack_size === 4)).toBe(true);
-  expect(screen.getByText(/120 items\/s · 7,200 items\/min/)).toHaveTextContent("100% of output lane");
+  expect(screen.getByText(/120 items\/s · 7,200 items\/min/)).toHaveTextContent("50% of output belt");
   fireEvent.change(screen.getByLabelText("Output rate 1"), { target: { value: "0.501" } });
-  expect(screen.getByRole("note")).toHaveTextContent("Auto-batched into 2 parallel sections");
+  expect(screen.getByText("Belt loads").closest("summary")).toHaveTextContent("50.1% · Both lanes");
   expect(screen.getByLabelText("Import this string in Factorio")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Download" })).toBeEnabled();
   expect(screen.getByRole("button", { name: /Copy blueprint/ })).toBeEnabled();
   fireEvent.change(screen.getByLabelText("Output rate 1"), { target: { value: "0.5" } });
   expect(screen.queryByRole("note")).not.toBeInTheDocument();
   expect(showExport().value).toBeTruthy();
-  // Output stacks are still 4 high, so reducing input stacks splits into 2 sections for copper plate input.
+  // 60 plates/s fits on both lanes of one unstacked green belt.
   fireEvent.change(screen.getByLabelText("Input stacks"), { target: { value: "1" } });
-  expect(screen.getByRole("note")).toHaveTextContent("Copper plate needs 3,600/min");
+  expect(screen.getByText("Belt loads").closest("summary")).toHaveTextContent("Copper plate · 60 / 60 items/s · 100% · Feed both lanes");
   expect(screen.getByRole("button", { name: /Copy blueprint/ })).toBeEnabled();
   fireEvent.change(screen.getByLabelText("Input stacks"), { target: { value: "2" } });
   expect(screen.queryByRole("note")).not.toBeInTheDocument();
@@ -439,16 +466,17 @@ test("a supply limit below demand is flagged on its own field", () => {
   expect(screen.queryByText(/limit is 65 short/)).not.toBeInTheDocument();
 });
 
-test("output feedback uses singular units and shows multi-lane auto-split without blocking export", () => {
+test("output feedback uses full belts and numbered exits without blocking export", () => {
   render(<App />);
   expect(screen.getByText(/^1 item\/s · 60 items\/min/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Output rate 1"), { target: { value: "1000" } });
-  expect(screen.getByText(/3 output lanes/)).toBeInTheDocument();
-  expect(screen.getByRole("note")).toHaveTextContent("Auto-batched into 7 parallel sections");
+  expect(screen.getByText(/55.56% of 2 output belts/)).toBeInTheDocument();
+  expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  expect(screen.getByText("Electronic circuit · Belt 2")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /Copy blueprint/ })).toBeEnabled();
 });
 
-test("saturated intermediate lines auto-batch into parallel sections and collapse back when upgrading belts", () => {
+test("cable changes from two lanes to one when upgrading red belts to blue", () => {
   render(<App />);
   fireEvent.change(screen.getByLabelText("Rate units"), { target: { value: "items/s" } });
   fireEvent.change(screen.getByLabelText("Output rate 1"), { target: { value: "7" } });
@@ -456,19 +484,42 @@ test("saturated intermediate lines auto-batch into parallel sections and collaps
   fireEvent.click(screen.getByRole("checkbox", { name: "Include electric smelting from ore" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Compact layout" }));
 
-  expect(screen.getByRole("note")).toHaveTextContent("Auto-batched into 2 parallel sections");
-  expect(screen.getByRole("note")).toHaveTextContent("Copper cable needs 1,260/min");
-  expect(screen.getByText(/Needs 7 \/ sec · 2 lanes of 3.5/)).toBeInTheDocument();
-  expect(screen.getByText(/Needs 10.5 \/ sec · 2 lanes of 5.25/)).toBeInTheDocument();
-  expect(screen.getByText("Section 1")).toBeInTheDocument();
-  expect(screen.getByText("Section 2")).toBeInTheDocument();
+  const summary = screen.getByText("Belt loads").closest("summary");
+  expect(summary).toHaveTextContent("Copper cable · 21 / 30 items/s · 70% · Both lanes");
+  expect(screen.getByText(/Needs 7 \/ sec/)).toBeInTheDocument();
+  expect(screen.queryByText("Section 1")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: /Copy blueprint/ })).toBeEnabled();
-  const blueprint = decodeBlueprint(showExport().value).blueprint;
-  expect(blueprint.label).toContain("(2×)");
+  expect(decodeBlueprint(showExport().value).blueprint.label).not.toContain("(2×)");
 
   fireEvent.change(screen.getByLabelText("Belts"), { target: { value: "express-transport-belt" } });
+  expect(summary).toHaveTextContent("Copper cable · 21 / 45 items/s · 46.67% · One lane");
   expect(screen.queryByRole("note")).not.toBeInTheDocument();
-  expect(decodeBlueprint(showExport().value).blueprint.label).not.toContain("(2×)");
+});
+
+test("numbered feed belts collapse into one when supplies arrive stacked", () => {
+  render(<App />);
+  fireEvent.change(screen.getByLabelText("Output recipe 1"), { target: { value: "iron-gear-wheel" } });
+  fireEvent.change(screen.getByLabelText("Output rate 1"), { target: { value: "900" } });
+  expect(screen.getByText(/Needs 1,800 \/ min · 2 belts of 900/)).toBeInTheDocument();
+  expect(screen.getByText("Iron plate · Belt 2")).toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText("Space Age"));
+  fireEvent.change(screen.getByLabelText("Input stacks"), { target: { value: "2" } });
+  expect(screen.queryByText("Iron plate · Belt 2")).not.toBeInTheDocument();
+  expect(screen.getByText(/Needs 1,800 \/ min · Feed both lanes/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Use stack inserters")).not.toBeChecked();
+});
+
+test("pipe capacity still creates separate sections with aligned inputs", () => {
+  render(<App />);
+  fireEvent.click(screen.getByLabelText("Space Age"));
+  fireEvent.change(screen.getByLabelText("Belts"), { target: { value: "turbo-transport-belt" } });
+  fireEvent.click(screen.getByLabelText("Use stack inserters"));
+  fireEvent.change(screen.getByLabelText("Output recipe 1"), { target: { value: "sulfur" } });
+  fireEvent.change(screen.getByLabelText("Output rate 1"), { target: { value: "4900" } });
+  expect(screen.getByRole("note")).toHaveTextContent("2 parallel sections");
+  expect(screen.getByRole("note")).toHaveTextContent("1,200 fluid/s");
+  expect(screen.getByText("Section 2")).toBeInTheDocument();
+  expect(decodeBlueprint(showExport().value).blueprint.label).toContain("(2×)");
 });
 
 test("processing units show piped sulfuric acid, pipe legend, and export valid pipe entities", () => {
