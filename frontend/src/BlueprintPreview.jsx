@@ -524,7 +524,7 @@ function Viewport({ layout, transport, expanded, onExpand, expandButton }) {
 
   return (
     <div className="viewer">
-      <section
+      <section // NOSONAR: focusable scroll region; keys zoom the drawing it contains
         ref={scroll}
         className={`preview-scroll ${zoom > 1 ? "pannable" : ""}`}
         tabIndex={0} // NOSONAR: scrollable region needs keyboard focus to pan in Safari (WCAG 2.1.1)

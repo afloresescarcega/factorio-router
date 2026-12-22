@@ -285,6 +285,12 @@ function budgetState(plan, value) {
   return { invalid: !valid || exceeded, canRaise: exceeded && plan.machineCount <= MAX_MACHINES };
 }
 
+// A blank or malformed rate parses to NaN, which no comparison would catch.
+function invalidOutputRate(value, scale) {
+  const rate = numericRate(value);
+  return !Number.isFinite(rate) || rate <= 0 || rateExceeds(rate * scale, MAX_OUTPUT_RATE);
+}
+
 function MachineCount({ unit, value, onChange }) {
   const input = useRef(null);
   const custom = value !== undefined && value !== "";
@@ -662,9 +668,7 @@ export default function App() {
                           step="any"
                           value={output.rate}
                           aria-invalid={
-                            !(numericRate(output.rate) > 0) ||
-                            rateExceeds(numericRate(output.rate) * outputScale, MAX_OUTPUT_RATE) ||
-                            undefined
+                            invalidOutputRate(output.rate, outputScale) || undefined
                           }
                           onChange={(e) => updateOutput(i, { rate: e.target.value })}
                         />

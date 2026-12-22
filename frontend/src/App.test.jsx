@@ -697,3 +697,13 @@ test("the drawing zooms from the keyboard and with a pinch, but not a plain scro
   expect(fireEvent.wheel(drawing, { deltaY: -40, ctrlKey: true })).toBe(false);
   expect(screen.getByText("140%")).toBeInTheDocument();
 });
+
+test.each(["", "0", "-5", "1e12"])("output rate %j is flagged on its own field until corrected", (value) => {
+  render(<App />);
+  const rate = screen.getByLabelText("Output rate 1");
+  expect(rate).not.toHaveAttribute("aria-invalid");
+  fireEvent.change(rate, { target: { value } });
+  expect(rate).toHaveAttribute("aria-invalid", "true");
+  fireEvent.change(rate, { target: { value: "60" } });
+  expect(rate).not.toHaveAttribute("aria-invalid");
+});
