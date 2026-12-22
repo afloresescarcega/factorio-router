@@ -1,4 +1,4 @@
-import React, { memo, useLayoutEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EAST, NORTH, SOUTH, WEST, entitySize } from "./layout.js";
 import { MACHINES } from "./recipeCatalog.js";
 import { fluidRateScale, rateScale } from "./transport.js";
@@ -7,7 +7,7 @@ import { beltColor, Icon, ItemGlyph } from "./Icons.jsx";
 
 const COLORS = {
   machine: "#67abcf",
-  "chemical-plant": "#e28c65",
+  "chemical-plant": "#d990cf",
   "electromagnetic-plant": "#eab258",
   inserter: "#7ca9fa",
   "stack-inserter": "#cae6c1",
@@ -17,6 +17,11 @@ const COLORS = {
   pole: "#e18956",
 };
 
+// Below this many screen pixels per tile, chevrons and rails blur into the canvas.
+const DETAIL_PITCH = 7;
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 10;
+
 function machineLabel(name) {
   if (name === "electromagnetic-plant") return "EM";
   if (name === "electric-furnace") return "EF";
@@ -25,8 +30,9 @@ function machineLabel(name) {
 }
 
 // Local coordinates point up. Shared symbols keep long transport runs cheap
-// to redraw and retain the direction and scale of each exported tile.
-function TileSymbols() {
+// to redraw and retain the direction and scale of each exported tile. Distant
+// views swap the belt symbol for a solid run, so routes stay traceable.
+function TileSymbols({ detailed }) {
   return (
     <defs>
       <pattern id="tile-grid" width="5" height="5" patternUnits="userSpaceOnUse">
@@ -46,13 +52,17 @@ function TileSymbols() {
           strokeWidth=".08"
         />
       </pattern>
-      <g id="track">
-        <path d="M-.49-.51H.49V.51H-.49Z" fill="#101315" />
-        <path d="M-.41-.5V.5M.41-.5V.5" stroke="#a09780" strokeWidth=".09" />
-        <path d="M-.34-.47H.34V.47H-.34Z" fill="#544d3c" />
-        <path d="M-.35-.37H.35M-.35.35H.35" stroke="#26251e" strokeWidth=".08" />
-        <path d="m-.27.17.27-.3.27.3" stroke="currentColor" fill="none" strokeWidth=".16" />
-      </g>
+      {detailed ? (
+        <g id="track">
+          <path d="M-.49-.51H.49V.51H-.49Z" fill="#101315" />
+          <path d="M-.41-.5V.5M.41-.5V.5" stroke="#a09780" strokeWidth=".09" />
+          <path d="M-.34-.47H.34V.47H-.34Z" fill="#544d3c" />
+          <path d="M-.35-.37H.35M-.35.35H.35" stroke="#26251e" strokeWidth=".08" />
+          <path d="m-.27.17.27-.3.27.3" stroke="currentColor" fill="none" strokeWidth=".16" />
+        </g>
+      ) : (
+        <path id="track" d="M-.32-.5H.32V.5H-.32Z" fill="currentColor" fillOpacity=".8" />
+      )}
       <g id="splitter">
         <use href="#track" x="-.5" />
         <use href="#track" x=".5" />
@@ -108,13 +118,15 @@ function Machine({ entity }) {
       <rect x="-19" y="-19" width="38" height="38" fill="#161c20" stroke="#080a0a" strokeWidth="2" />
       <rect x="-17" y="-17" width="34" height="34" fill="currentColor" />
       <rect x="-17" y="-17" width="34" height="34" fill="url(#glint)" />
-      <path d="M-18-11h7v-7m29 7h-7v-7m-29 29h7v7m29-7h-7v7" stroke="#31373a" strokeWidth="3" fill="none" />
-      <rect x="-12" y="-12" width="24" height="24" fill="#14202a" stroke="#273238" strokeWidth="2" />
-      <ItemGlyph name={entity.recipe || entity.name} x="-12" y="-12" width="24" height="24" />
-      <rect x="-8" y="9" width="16" height="10" fill="#121818" />
-      <text textAnchor="middle" y="17" fontSize="9" fontWeight="700" fill="#f9ecd3">
-        {machineLabel(entity.name)}
-      </text>
+      <g className="machine-detail">
+        <path d="M-18-11h7v-7m29 7h-7v-7m-29 29h7v7m29-7h-7v7" stroke="#31373a" strokeWidth="3" fill="none" />
+        <rect x="-12" y="-12" width="24" height="24" fill="#14202a" stroke="#273238" strokeWidth="2" />
+        <ItemGlyph name={entity.recipe || entity.name} x="-12" y="-12" width="24" height="24" />
+        <rect x="-8" y="9" width="16" height="10" fill="#121818" />
+        <text textAnchor="middle" y="17" fontSize="9" fontWeight="700" fill="#f9ecd3">
+          {machineLabel(entity.name)}
+        </text>
+      </g>
     </g>
   );
 }
@@ -340,15 +352,14 @@ function PortColumn({ ports, transport, compact, scale, top, height }) {
   });
 }
 
-function SectionMarkers({ layout }) {
+function SectionMarkers({ layout, fontSize }) {
   const { bounds, sectionBounds } = layout;
-  const center = (bounds.left + bounds.right + 1) / 2;
   return sectionBounds.map((band, index) => {
     const next = sectionBounds[index + 1];
     const y = next && (band.bottom + next.top) / 2;
     return (
       <g key={band.section}>
-        <text x={center} y={band.top - 0.7} textAnchor="middle" fill="#c3c0b6" fontSize="1.2">
+        <text x={bounds.left} y={band.top - 0.7} fill="#c3c0b6" fontSize={fontSize}>
           Section {band.section}
         </text>
         {next && (
@@ -381,18 +392,20 @@ function Drawing({ layout, transport, width, height, zoom }) {
   const labelScale = (compact ? 1 : gutter / margin) / pitch;
   const w = width / pitch;
   const h = height / pitch;
+  const detailed = pitch * zoom >= DETAIL_PITCH;
   const x = (bounds.left + bounds.right + 1 - w) / 2;
   const y = (bounds.top + bounds.bottom + 1 - h) / 2;
   return (
     <svg
       role="img"
+      className={detailed ? undefined : "distant"}
       aria-label={`Blueprint with ${blueprint.blueprint.entities.length} entities`}
       viewBox={`${x} ${y} ${w} ${h}`}
       style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}
     >
-      <TileSymbols />
+      <TileSymbols detailed={detailed} />
       <rect x={x} y={y} width={w} height={h} fill="url(#tile-grid)" />
-      {sections > 1 && <SectionMarkers layout={layout} />}
+      {sections > 1 && <SectionMarkers layout={layout} fontSize={Math.max(1.2, 11 / pitch)} />}
       <Factory blueprint={blueprint.blueprint} />
       {["input", "output"].map((kind) => (
         <PortColumn
@@ -460,14 +473,42 @@ function Viewport({ layout, transport, expanded, onExpand, expandButton }) {
     element.scrollTop = center.current.y - element.clientHeight / 2;
   }, [zoom]);
 
-  function changeZoom(next) {
+  // Keep one point still while zooming: the pointer, or the middle of the view.
+  function changeZoom(target, pointer) {
     const element = scroll.current;
+    const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, target));
+    if (next === zoom) return;
     const ratio = Math.max(1, next) / Math.max(1, zoom);
+    const { x, y } = pointer ?? { x: element.clientWidth / 2, y: element.clientHeight / 2 };
     center.current = {
-      x: (element.scrollLeft + element.clientWidth / 2) * ratio,
-      y: (element.scrollTop + element.clientHeight / 2) * ratio,
+      x: (element.scrollLeft + x) * ratio + element.clientWidth / 2 - x,
+      y: (element.scrollTop + y) * ratio + element.clientHeight / 2 - y,
     };
     setZoom(next);
+  }
+  // Browsers report a trackpad pinch as Ctrl + wheel. A plain wheel still scrolls
+  // the page. React's wheel listener is passive, so it could not stop page zoom.
+  useEffect(() => {
+    const element = scroll.current;
+    const onWheel = (event) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const box = element.getBoundingClientRect();
+      const step = Math.max(-40, Math.min(40, event.deltaY));
+      changeZoom(Math.round(zoom * Math.exp(-step / 120) * 100) / 100, {
+        x: event.clientX - box.left,
+        y: event.clientY - box.top,
+      });
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  });
+  function zoomKeys(event) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = { "+": zoom + 0.5, "=": zoom + 0.5, "-": zoom - 0.5, 0: 1 }[event.key];
+    if (!target && target !== 0) return;
+    event.preventDefault();
+    changeZoom(target);
   }
   function startPan(event) {
     if (event.button !== 0 || zoom <= 1 || event.pointerType === "touch") return;
@@ -483,11 +524,12 @@ function Viewport({ layout, transport, expanded, onExpand, expandButton }) {
 
   return (
     <div className="viewer">
-      <section
+      <section // NOSONAR: focusable scroll region; keys zoom the drawing it contains
         ref={scroll}
         className={`preview-scroll ${zoom > 1 ? "pannable" : ""}`}
         tabIndex={0} // NOSONAR: scrollable region needs keyboard focus to pan in Safari (WCAG 2.1.1)
         aria-label="Blueprint preview, scroll to pan when zoomed"
+        onKeyDown={zoomKeys}
         onPointerDown={startPan}
         onPointerMove={pan}
         onLostPointerCapture={() => {
@@ -502,16 +544,16 @@ function Viewport({ layout, transport, expanded, onExpand, expandButton }) {
           <button
             aria-label="Zoom out"
             title="Zoom out"
-            disabled={zoom <= 0.5}
+            disabled={zoom <= MIN_ZOOM}
             onClick={() => changeZoom(zoom - 0.5)}
           >
             <Icon name="minus" size={16} />
           </button>
-          <span>{zoom * 100}%</span>
+          <span title="Pinch or Ctrl + scroll over the drawing to zoom">{Math.round(zoom * 100)}%</span>
           <button
             aria-label="Zoom in"
             title="Zoom in"
-            disabled={zoom >= 10}
+            disabled={zoom >= MAX_ZOOM}
             onClick={() => changeZoom(zoom + 0.5)}
           >
             <Icon name="plus" size={16} />

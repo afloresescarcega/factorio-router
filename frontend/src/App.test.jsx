@@ -635,3 +635,75 @@ test("all six vanilla science packs are selectable, grouped properly, and export
   expect(chemBp.entities.some((e) => e.recipe === "chemical-science-pack")).toBe(true);
   expect(chemBp.entities.some((e) => e.recipe === "sulfur")).toBe(true);
 }, 30000);
+
+test("an exceeded machine budget is flagged on its field and can be raised in one click", () => {
+  render(<App />);
+  const budget = screen.getByLabelText("Machine budget");
+  expect(budget).not.toHaveAttribute("aria-invalid");
+  fireEvent.change(budget, { target: { value: "1" } });
+  expect(budget).toHaveAttribute("aria-invalid", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Raise budget to 6" }));
+  expect(budget).toHaveValue(6);
+  expect(budget).not.toHaveAttribute("aria-invalid");
+  expect(screen.getByRole("button", { name: /Copy blueprint/ })).toBeEnabled();
+  // A malformed budget has no single correct value to offer.
+  fireEvent.change(budget, { target: { value: "" } });
+  expect(budget).toHaveAttribute("aria-invalid", "true");
+  expect(screen.queryByRole("button", { name: /Raise budget/ })).not.toBeInTheDocument();
+});
+
+test("a pinned machine count is validated in place and can return to automatic sizing", () => {
+  render(<App />);
+  const count = screen.getByLabelText("Count for Electronic circuit");
+  const name = "Size Electronic circuit automatically";
+  expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+  fireEvent.change(count, { target: { value: "1" } });
+  expect(count).toHaveAttribute("aria-invalid", "true");
+  fireEvent.change(count, { target: { value: "8" } });
+  expect(count).not.toHaveAttribute("aria-invalid");
+  fireEvent.click(screen.getByRole("button", { name }));
+  expect(count).toHaveValue(null);
+  expect(count).toHaveFocus();
+  expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+});
+
+test("Helmod import needs a string, explains failures, and cancels back to its button", () => {
+  render(<App />);
+  const open = screen.getByRole("button", { name: "Import Helmod" });
+  fireEvent.click(open);
+  const field = screen.getByLabelText("Helmod export");
+  expect(field).toHaveFocus();
+  const submit = screen.getByRole("button", { name: "Import machine counts" });
+  expect(submit).toBeDisabled();
+  fireEvent.change(field, { target: { value: "not a line" } });
+  fireEvent.click(submit);
+  expect(field).toHaveAccessibleDescription(screen.getByRole("alert").textContent);
+  fireEvent.change(field, { target: { value: "edited" } });
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(field).not.toBeInTheDocument();
+  expect(open).toHaveFocus();
+});
+
+test("the drawing zooms from the keyboard and with a pinch, but not a plain scroll", () => {
+  render(<App />);
+  const drawing = screen.getByRole("region", { name: /Blueprint preview/ });
+  fireEvent.keyDown(drawing, { key: "+" });
+  expect(screen.getByText("150%")).toBeInTheDocument();
+  fireEvent.keyDown(drawing, { key: "0" });
+  expect(screen.getByText("100%")).toBeInTheDocument();
+  expect(fireEvent.wheel(drawing, { deltaY: -40 })).toBe(true);
+  expect(screen.getByText("100%")).toBeInTheDocument();
+  expect(fireEvent.wheel(drawing, { deltaY: -40, ctrlKey: true })).toBe(false);
+  expect(screen.getByText("140%")).toBeInTheDocument();
+});
+
+test.each(["", "0", "-5", "1e12"])("output rate %j is flagged on its own field until corrected", (value) => {
+  render(<App />);
+  const rate = screen.getByLabelText("Output rate 1");
+  expect(rate).not.toHaveAttribute("aria-invalid");
+  fireEvent.change(rate, { target: { value } });
+  expect(rate).toHaveAttribute("aria-invalid", "true");
+  fireEvent.change(rate, { target: { value: "60" } });
+  expect(rate).not.toHaveAttribute("aria-invalid");
+});

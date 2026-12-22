@@ -132,8 +132,8 @@ function planHeading(plan) {
 function BlueprintViewPanel({ layout, plan, view, string, transport }) {
   if (!layout) {
     const message = plan?.issues.length
-      ? "Adjust the highlighted limits to restore the preview."
-      : "The preview will appear when the line meets your constraints.";
+      ? "The drawing returns once this line fits its limits."
+      : "The drawing returns once the settings above are corrected.";
     return (
       <div className="empty-preview">
         <svg viewBox="0 0 48 42" width="48" height="42" aria-hidden="true">
@@ -245,12 +245,12 @@ function BeltLoads({ plan, rateUnit }) {
 function inputRoutes(plan, input, scale) {
   const { sections } = plan;
   if (input.type === "fluid")
-    return sections > 1 ? ` · ${sections} pipes of ${formatRate(input.rate / scale / sections)}` : "";
+    return sections > 1 ? ` · ${sections}\u00a0pipes\u00a0of\u00a0${formatRate(input.rate / scale / sections)}` : "";
   const { belts, beltRates, laneCapacity } = plan.transport.find((t) => t.name === input.name);
   const both = beltRates.some((rate) => rateExceeds(rate, laneCapacity));
   if (belts === 1) return both ? " · Feed both lanes" : "";
   const rates = new Set(beltRates.map((rate) => formatRate(rate / scale)));
-  return rates.size === 1 ? ` · ${belts} belts of ${formatRate(beltRates[0] / scale)}` : ` · ${belts} belts`;
+  return rates.size === 1 ? ` · ${belts}\u00a0belts\u00a0of\u00a0${formatRate(beltRates[0] / scale)}` : ` · ${belts}\u00a0belts`;
 }
 
 function inputSupplyHint(plan) {
@@ -277,6 +277,58 @@ function SectionNotice({ plan }) {
     </div>
   );
 }
+
+function budgetState(plan, value) {
+  const budget = Number(value);
+  const valid = Number.isInteger(budget) && budget >= 1 && budget <= MAX_MACHINES;
+  const exceeded = Boolean(plan) && valid && plan.machineCount > budget;
+  return { invalid: !valid || exceeded, canRaise: exceeded && plan.machineCount <= MAX_MACHINES };
+}
+
+// A blank or malformed rate parses to NaN, which no comparison would catch.
+function invalidOutputRate(value, scale) {
+  const rate = numericRate(value);
+  return !Number.isFinite(rate) || rate <= 0 || rateExceeds(rate * scale, MAX_OUTPUT_RATE);
+}
+
+function MachineCount({ unit, value, onChange }) {
+  const input = useRef(null);
+  const custom = value !== undefined && value !== "";
+  const count = Number(value);
+  const invalid =
+    custom && (!Number.isInteger(count) || count < (unit.required || 1) || count > MAX_MACHINES);
+  return (
+    <span className={`machine-count ${custom ? "custom" : ""}`}>
+      <input
+        ref={input}
+        aria-label={`Count for ${title(unit.recipe)}`}
+        aria-invalid={invalid || undefined}
+        type="number"
+        min={unit.required || 1}
+        max={MAX_MACHINES}
+        step="1"
+        placeholder={String(unit.count)}
+        value={value ?? ""}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {custom && (
+        <button
+          type="button"
+          className="quiet"
+          aria-label={`Size ${title(unit.recipe)} automatically`}
+          title="Return to automatic sizing"
+          onClick={() => {
+            onChange("");
+            input.current.focus();
+          }}
+        >
+          <Icon name="reset" size={14} />
+        </button>
+      )}
+    </span>
+  );
+}
+
 let nextOutputId = 1;
 const createOutput = (output) => ({ ...output, id: nextOutputId++ });
 const initialConfig = () => ({
@@ -289,6 +341,7 @@ export default function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [helmod, setHelmod] = useState("");
   const [importError, setImportError] = useState("");
+  const importButton = useRef(null);
   const [status, setStatus] = useState("");
   const [view, setView] = useState("layout");
   // Reset and import replace the whole line; keep the previous one so either can be undone.
@@ -331,6 +384,7 @@ export default function App() {
     }
   }, [plannedConfig]);
   const { plan, layout, string } = result;
+  const budget = budgetState(plan, config.maxMachines);
   const inputScale = rateScale(config.rateUnit, config.belt, config.inputStackSize);
   const outputScale = rateScale(config.rateUnit, config.belt, config.outputStackSize);
   const outputBeltCapacity = rateScale("belts", config.belt, config.outputStackSize);
@@ -489,6 +543,7 @@ export default function App() {
               <Icon name="reset" size={16} /> Reset example
             </button>
             <button
+              ref={importButton}
               aria-expanded={importOpen}
               aria-controls={importOpen ? "helmod-import" : undefined}
               onClick={() => setImportOpen(!importOpen)}
@@ -509,18 +564,38 @@ export default function App() {
             <textarea
               aria-label="Helmod export"
               rows="4"
+              autoFocus // NOSONAR: opened by an explicit request to paste here
+              spellCheck="false"
               value={helmod}
-              onChange={(e) => setHelmod(e.target.value)}
+              aria-invalid={Boolean(importError) || undefined}
+              aria-describedby={importError ? "helmod-error" : undefined}
+              onChange={(e) => {
+                setHelmod(e.target.value);
+                setImportError("");
+              }}
               placeholder="Paste a Helmod production line…"
             />
-            <button type="submit" className="secondary">
-              Import machine counts
-            </button>
             {importError && (
-              <p role="alert" className="error-text">
+              <p role="alert" id="helmod-error" className="error-text">
                 {importError}
               </p>
             )}
+            <div className="import-actions">
+              <button type="submit" className="primary" disabled={!helmod.trim()}>
+                Import machine counts
+              </button>
+              <button
+                type="button"
+                className="quiet"
+                onClick={() => {
+                  setImportOpen(false);
+                  setImportError("");
+                  importButton.current.focus();
+                }}
+              >
+                Cancel
+              </button>
+            </div>
           </form>
         )}
         <div className={`action-status-row${status && !undoConfig ? " notification" : ""}`}>
@@ -592,6 +667,9 @@ export default function App() {
                           max={MAX_OUTPUT_RATE / outputScale}
                           step="any"
                           value={output.rate}
+                          aria-invalid={
+                            invalidOutputRate(output.rate, outputScale) || undefined
+                          }
                           onChange={(e) => updateOutput(i, { rate: e.target.value })}
                         />
                         <button
@@ -715,6 +793,7 @@ export default function App() {
                     max={MAX_MACHINES}
                     step="1"
                     value={config.maxMachines}
+                    aria-invalid={budget.invalid || undefined}
                     onChange={(e) => update({ maxMachines: e.target.value })}
                   />
                 </label>
@@ -733,11 +812,12 @@ export default function App() {
                 <details className="stacking-options">
                   <summary>
                     Belt stacking{" "}
-                    <span>
+                    <span className="stacking-value">
                       {config.inputStackSize > 1 || config.outputStackSize > 1
                         ? `${config.inputStackSize}× in · ${config.outputStackSize}× out`
                         : "Unstacked"}
                     </span>
+                    <Icon name="chevron" size={13} />
                   </summary>
                   <div className="field-pair">
                     {[
@@ -916,7 +996,16 @@ export default function App() {
                       <li key={issue}>{issue}</li>
                     ))}
                   </ul>
-                  <p>Adjust the limits or reduce your output targets to generate a blueprint.</p>
+                  {budget.canRaise && (
+                    <button 
+                      onClick={() => {
+                        update({ maxMachines: plan.machineCount });
+                        setStatus(`Machine budget raised to ${plan.machineCount}.`);
+                      }}
+                    >
+                      Raise budget to {plan.machineCount}
+                    </button>
+                  )}
                 </div>
               )}
               <div className="view-bar">
@@ -1055,20 +1144,10 @@ export default function App() {
                             </ItemSelect>
                           </td>
                           <td>
-                            <input
-                              aria-label={`Count for ${title(unit.recipe)}`}
-                              type="number"
-                              min={unit.required || 1}
-                              max={MAX_MACHINES}
-                              step="1"
-                              placeholder={String(unit.count)}
-                              value={config.machineOverrides[unit.recipe]?.count ?? ""}
-
-                              onChange={(e) =>
-                                updateMachine(unit.recipe, {
-                                  count: e.target.value,
-                                })
-                              }
+                            <MachineCount
+                              unit={unit}
+                              value={config.machineOverrides[unit.recipe]?.count}
+                              onChange={(count) => updateMachine(unit.recipe, { count })}
                             />
                           </td>
                           <td data-rate-unit={rateColumnHeading(config.rateUnit)}>
