@@ -79,7 +79,7 @@ const colors = {
   "assembling-machine-1": "#979896",
   "assembling-machine-2": "#5798c2",
   "assembling-machine-3": "#a1bd52",
-  "chemical-plant": "#df7f53",
+  "chemical-plant": "#d08cc6",
   "electric-furnace": "#c7a081",
   "electromagnetic-plant": "#edaf43",
   "fast-inserter": "#68b6f4",

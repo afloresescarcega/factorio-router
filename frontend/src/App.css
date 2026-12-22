@@ -116,7 +116,13 @@ button {
   transition: background-color .14s, color .14s, box-shadow .14s;
 }
 
-button.primary, button[aria-expanded="true"], button:enabled:hover {
+button[aria-expanded="true"] {
+  --face: #333534;
+  color: var(--amber);
+  box-shadow: var(--sunken);
+}
+
+button.primary, button:enabled:hover {
   --face: var(--amber);
   color: #221a0f;
   text-shadow: none;
@@ -321,8 +327,9 @@ summary:hover {
 .space-age input {
   width: 38px;
   height: 21px;
-  display: block;
-  padding: 2px 3px;
+  display: flex;
+  align-items: center;
+  padding: 0 3px;
 }
 
 .space-age input::before {
@@ -337,6 +344,7 @@ summary:hover {
 
 .space-age input:checked::before {
   transform: translateX(16px);
+  box-shadow: none;
   background: #332d23;
 }
 
@@ -403,7 +411,7 @@ main {
   margin-left: 0;
 }
 
-.settings-panel[open] summary > .icon {
+.settings-panel[open] > summary > .icon {
   transform: rotate(180deg);
 }
 
@@ -616,10 +624,20 @@ main {
   padding-block: 5px;
 }
 
-.stacking-options span {
+.stacking-options summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.stacking-options .stacking-value {
   font-size: .875rem;
   color: var(--muted);
-  float: right;
+  margin-left: auto;
+}
+
+.stacking-options[open] summary > .icon {
+  transform: rotate(180deg);
 }
 
 .stacking-options .help {
@@ -672,7 +690,7 @@ small {
   color: var(--error);
 }
 
-.over-limit input {
+[aria-invalid="true"], [aria-invalid="true"]:hover {
   border-color: var(--error);
   background-color: #391e19;
 }
@@ -809,6 +827,10 @@ small {
 
 .entity:hover {
   filter: brightness(1.6);
+}
+
+.distant .machine-detail {
+  display: none;
 }
 
 .preview-toolbar, .zoom-controls, .legend, .legend span {
@@ -964,6 +986,15 @@ dialog .viewer {
   margin-top: 8px;
 }
 
+.import-panel .error-text {
+  margin: 0 0 10px;
+}
+
+.import-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .action-status-row:has(button) {
   gap: 12px;
   padding: 7px var(--pad);
@@ -998,6 +1029,15 @@ dialog .viewer {
   color: #ffbda9;
   background: #3f2722;
   border-block: 1px solid #914e3b;
+}
+
+.constraint-error button {
+  margin-block: 5px 3px;
+  color: var(--ink);
+}
+
+.constraint-error button:hover {
+  color: #221a0f;
 }
 
 .constraint-error ul {
@@ -1073,13 +1113,38 @@ tbody select {
   min-width: 225px;
 }
 
-tbody input {
-  width: 70px;
+/* Automatic counts stay quiet; a pinned count is amber and can be released. */
+.machine-count {
+  display: block;
+  position: relative;
+  width: 84px;
 }
 
-tbody input::placeholder {
-  color: var(--ink);
-  font-weight: 600;
+.machine-count input {
+  appearance: textfield;
+}
+
+.machine-count input::-webkit-inner-spin-button {
+  display: none;
+}
+
+.machine-count.custom input {
+  color: var(--amber);
+  font-weight: 700;
+  padding-right: 28px;
+}
+
+.machine-count button {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 28px;
+  min-height: 0;
+  padding: 0;
+  color: var(--muted);
+}
+
+.machine-count button:enabled:active {
+  transform: none;
 }
 
 .production-panel .help {
@@ -1113,7 +1178,7 @@ tbody input::placeholder {
 
   tbody tr {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 74px;
+    grid-template-columns: minmax(0, 1fr) 84px;
     align-items: center;
     padding: var(--pad);
     border-bottom: 1px solid #515251;
